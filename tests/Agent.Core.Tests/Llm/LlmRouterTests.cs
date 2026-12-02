@@ -128,6 +128,68 @@ public sealed class LlmRouterTests
     }
 
     [Fact]
+    public async Task FR43ALongAgentRunStillFitsByShorteningOldToolOutput()
+    {
+        var provider = new RecordingProvider("p1");
+        var router = Build([Profile("small", "p1", contextTokens: 1_000)], [provider]);
+
+        var answer = await router.ChatAsync(LongAgentRun(), [new ModelTool("lookup", "Look up.", ["key"])], CancellationToken.None);
+
+        Assert.Equal("small", answer.ProfileId);
+        var sent = Assert.Single(provider.Sent);
+        Assert.Equal(LlmRouter.RemovedToolOutputNote, sent[3].Content);
+        Assert.Equal("call-1", sent[3].ToolCallId);
+        Assert.Equal(new string('n', 1_200), sent[^1].Content);
+        Assert.Equal("read the files", sent[1].Content);
+    }
+
+    [Fact]
+    public void FR43ConversationThatFitsIsSentUnchanged()
+    {
+        var turns = new[] { new ChatTurn("user", "hi") };
+
+        Assert.Same(turns, LlmRouter.FitToContext(turns, [], 1_000));
+    }
+
+    [Fact]
+    public async Task FR43WhenNothingCanBeShortenedEnoughTheReasonIsRecorded()
+    {
+        var router = Build([Profile("tiny", "p1", contextTokens: 10)], [new FakeProvider("p1")]);
+
+        var error = await Assert.ThrowsAsync<LlmUnavailableException>(() =>
+            router.ChatAsync(LongAgentRun(), [], CancellationToken.None));
+
+        Assert.Contains("tiny:context-too-long", error.Attempts);
+    }
+
+    /// <summary>System, user, then two rounds of tool calls: an old 8,000-character result and a new 1,200-character one.</summary>
+    private static List<ChatTurn> LongAgentRun() =>
+    [
+        new("system", "You are an assistant."),
+        new("user", "read the files"),
+        new("assistant", null, [new ModelToolCall("call-1", "lookup", new Dictionary<string, string> { ["key"] = "old" })]),
+        new("tool", new string('o', 8_000), ToolCallId: "call-1"),
+        new("assistant", null, [new ModelToolCall("call-2", "lookup", new Dictionary<string, string> { ["key"] = "new" })]),
+        new("tool", new string('n', 1_200), ToolCallId: "call-2"),
+    ];
+
+    private sealed class RecordingProvider(string providerId) : IModelProvider
+    {
+        public string ProviderId { get; } = providerId;
+
+        public List<IReadOnlyList<ChatTurn>> Sent { get; } = [];
+
+        public Task<ProviderReply> CompleteAsync(string model, string prompt, CancellationToken cancellationToken) =>
+            Task.FromResult(new ProviderReply("answer", 1, 1));
+
+        public Task<ChatReply> ChatAsync(string model, IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools, CancellationToken cancellationToken)
+        {
+            Sent.Add(turns);
+            return Task.FromResult(new ChatReply("done", [], 1, 1));
+        }
+    }
+
+    [Fact]
     public async Task NFR9ProfileThatSpentItsDailyBudgetIsSkipped()
     {
         var ledger = new InMemoryUsageLedger();

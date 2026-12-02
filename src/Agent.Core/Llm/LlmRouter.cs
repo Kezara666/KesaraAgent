@@ -4,7 +4,8 @@ namespace Agent.Core.Llm;
 
 /// <summary>
 /// Routes each call through configured profiles in order. A profile is skipped when it is disabled,
-/// lacks a needed capability, cannot fit the prompt, or has spent its daily budget. Rate limits and server errors
+/// lacks a needed capability, cannot fit the prompt even after older tool output is shortened, or has spent its
+/// daily budget. Rate limits and server errors
 /// retry the same profile up to its limit, then the router moves on (FR-4.2). If nothing answers, the caller gets a
 /// clear error. Plain completions and tool-enabled conversations share this one path.
 /// </summary>
@@ -56,7 +57,6 @@ public sealed class LlmRouter(
         CancellationToken cancellationToken)
     {
         var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
-        var estimatedPromptTokens = EstimateTurns(turns, tools);
         var attempts = new List<string>();
 
         var (ordered, requested) = await OrderedProfilesAsync(cancellationToken).ConfigureAwait(false);
@@ -64,8 +64,16 @@ public sealed class LlmRouter(
         {
             // Only the model the person picked may answer in chat-only mode. Automatic fallback still needs tool support.
             var chatOnly = requiresToolCalling && requested == profile.Id && !await SupportsToolsAsync(profile, cancellationToken).ConfigureAwait(false);
-            if (!IsEligible(profile, requiresToolCalling && !chatOnly, estimatedPromptTokens))
+            if (!IsEligible(profile, requiresToolCalling && !chatOnly))
             {
+                continue;
+            }
+
+            // A long agent run can outgrow the model's context. Older tool output is shortened first.
+            var fitted = FitToContext(turns, chatOnly ? [] : tools, profile.ContextTokens);
+            if (fitted is null)
+            {
+                attempts.Add($"{profile.Id}:context-too-long");
                 continue;
             }
 
@@ -87,7 +95,7 @@ public sealed class LlmRouter(
             {
                 try
                 {
-                    var sentTurns = chatOnly ? WithChatOnlyNote(turns) : turns;
+                    var sentTurns = chatOnly ? WithChatOnlyNote(fitted) : fitted;
                     IReadOnlyList<ModelTool> sentTools = chatOnly ? [] : tools;
                     var reply = await provider.ChatAsync(profile.Model, sentTurns, sentTools, cancellationToken).ConfigureAwait(false);
 
@@ -202,15 +210,63 @@ public sealed class LlmRouter(
         }
     }
 
-    private static bool IsEligible(ModelProfile profile, bool requiresToolCalling, int estimatedPromptTokens) =>
+    private static bool IsEligible(ModelProfile profile, bool requiresToolCalling) =>
         profile.Enabled
-        && (!requiresToolCalling || profile.SupportsToolCalling)
-        && estimatedPromptTokens <= profile.ContextTokens;
+        && (!requiresToolCalling || profile.SupportsToolCalling);
+
+    /// <summary>Put in place of an older tool result that was removed so the conversation fits the model.</summary>
+    public const string RemovedToolOutputNote =
+        "[Earlier tool output removed to fit the model's context. Call the tool again if you need it.]";
 
     /// <summary>Rough estimate used only for context fitting. Providers report real counts after the call.</summary>
     public static int EstimateTokens(string text) => Math.Max(1, text.Length / 4);
 
-    private static int EstimateTurns(IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools)
+    /// <summary>
+    /// Returns the conversation unchanged when it fits <paramref name="contextTokens"/>. Otherwise the content of tool
+    /// results is replaced with <see cref="RemovedToolOutputNote"/>, oldest first, until it fits. The newest round of
+    /// tool results, the system prompt, and every user and assistant turn are kept, and each tool result keeps its
+    /// call id, so the conversation stays valid. Returns null when even that is too long.
+    /// </summary>
+    public static IReadOnlyList<ChatTurn>? FitToContext(IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools, int contextTokens)
+    {
+        var characters = CountCharacters(turns, tools);
+        if (ToTokens(characters) <= contextTokens)
+        {
+            return turns;
+        }
+
+        // Tool results after the last assistant turn answer the newest calls. The model needs those whole.
+        var lastAssistant = -1;
+        for (var index = turns.Count - 1; index >= 0; index--)
+        {
+            if (turns[index].Role == "assistant")
+            {
+                lastAssistant = index;
+                break;
+            }
+        }
+
+        var fitted = turns.ToList();
+        for (var index = 0; index < lastAssistant; index++)
+        {
+            var content = fitted[index].Content;
+            if (fitted[index].Role != "tool" || content is null || content.Length <= RemovedToolOutputNote.Length)
+            {
+                continue;
+            }
+
+            fitted[index] = fitted[index] with { Content = RemovedToolOutputNote };
+            characters -= content.Length - RemovedToolOutputNote.Length;
+            if (ToTokens(characters) <= contextTokens)
+            {
+                return fitted;
+            }
+        }
+
+        return null;
+    }
+
+    private static long CountCharacters(IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools)
     {
         long characters = 0;
         foreach (var turn in turns)
@@ -227,6 +283,8 @@ public sealed class LlmRouter(
             characters += tool.Name.Length + tool.Description.Length + tool.AllInputs.Sum(input => input.Length);
         }
 
-        return (int)Math.Min(int.MaxValue, Math.Max(1, characters / 4));
+        return characters;
     }
+
+    private static long ToTokens(long characters) => Math.Max(1, characters / 4);
 }

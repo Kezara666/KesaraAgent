@@ -47,6 +47,13 @@ public sealed class AgentLoop(
         + "In a few sentences, say what you proposed and what you will do once it is approved.";
 
     private const string HeldFallbackText = "I proposed a change. It runs only after you approve it.";
+
+    private const string StepLimitSummaryPrompt =
+        "You have reached the step limit, so you cannot call any more tools. "
+        + "In a few sentences, say what you have done, what is still not done, and whether the request is finished.";
+
+    private const string StepLimitPrefix = "I reached the step limit.";
+    private const string StepLimitFallbackText = StepLimitPrefix + " Ask again with a narrower request.";
     private static readonly TimeSpan ApprovalLifetime = TimeSpan.FromHours(24);
 
     private const string SystemPrompt =
@@ -96,13 +103,11 @@ public sealed class AgentLoop(
         turns.AddRange(history ?? []);
         turns.Add(new ChatTurn("user", prompt));
         var pending = new List<Guid>();
-        ModelAnswer? lastAnswer = null;
         var stepLimit = autoApprove ? AutoMaxSteps : MaxSteps;
 
         for (var step = 1; step <= stepLimit; step++)
         {
             var answer = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
-            lastAnswer = answer;
             if (answer.ToolCalls.Count == 0)
             {
                 return new AgentRunResult(answer.Text ?? string.Empty, step, pending, answer.ProfileId, answer.RequestedProfileId);
@@ -125,12 +130,16 @@ public sealed class AgentLoop(
             }
         }
 
+        // The work may be done or half done. One more turn, without running tools, lets the model say which.
+        turns.Add(new ChatTurn("user", StepLimitSummaryPrompt));
+        var summary = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+        var text = string.IsNullOrWhiteSpace(summary.Text) ? StepLimitFallbackText : StepLimitPrefix + " " + summary.Text.Trim();
         return new AgentRunResult(
-            "I stopped after the step limit. Ask again with a narrower request.",
+            text,
             stepLimit,
             pending,
-            lastAnswer?.ProfileId,
-            lastAnswer?.RequestedProfileId);
+            summary.ProfileId,
+            summary.RequestedProfileId);
     }
 
     /// <summary>
