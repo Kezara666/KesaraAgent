@@ -84,7 +84,6 @@ if ($index -eq 0) {
 }
 
 $env:Agent__WorkspaceRoot = if ($env:AGENT_WORKSPACE) { $env:AGENT_WORKSPACE } else { Join-Path $root "workspace" }
-$env:Agent__Sandbox__BashImage = if ($env:AGENT_SANDBOX_IMAGE) { $env:AGENT_SANDBOX_IMAGE } else { "node:22-alpine" }
 $env:Agent__ApiTokenSha256 = [Environment]::GetEnvironmentVariable("API_TOKEN_HASH", "Process")
 # Username and password login for the web app. AGENT_PASSWORD_HASH comes from scripts/dev/make-password-hash.py.
 $env:Agent__Login__Username = [Environment]::GetEnvironmentVariable("AGENT_USERNAME", "Process")

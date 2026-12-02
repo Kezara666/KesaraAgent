@@ -58,15 +58,6 @@ public static class TaskEndpoints
                 statusCode: StatusCodes.Status403Forbidden);
         }
 
-        // Real-machine mode runs commands on this computer outside the sandbox, so it is for the owner only.
-        if (request.RealMachine && !user.HasClaim(ApiTokenAuthenticationHandler.ScopeClaimType, ApiScopes.Admin))
-        {
-            return Results.Problem(
-                title: "Real-machine mode not allowed",
-                detail: "Real-machine mode needs the admin scope, because commands run on this computer outside the sandbox.",
-                statusCode: StatusCodes.Status403Forbidden);
-        }
-
         try
         {
             var result = await service.SubmitAsync(
@@ -74,8 +65,7 @@ public static class TaskEndpoints
                     idempotencyKey,
                     cancellationToken,
                     request.ConversationId,
-                    request.AutoApprove,
-                    request.RealMachine)
+                    request.AutoApprove)
                 .ConfigureAwait(false);
             var body = TaskResponse.From(result.Task);
 
@@ -123,8 +113,7 @@ public static class TaskEndpoints
 /// <param name="Prompt">The request to run. Required, up to 4000 characters.</param>
 /// <param name="ConversationId">Optional. Tasks with the same id share context. Omit for a standalone task.</param>
 /// <param name="AutoApprove">Optional. True runs changes to files, scripts, and web fetches without asking. Needs the admin scope.</param>
-/// <param name="RealMachine">Optional. True runs commands and scripts on this computer instead of the sandbox. Needs the admin scope.</param>
-public sealed record SubmitTaskRequest(string? Prompt, Guid? ConversationId = null, bool AutoApprove = false, bool RealMachine = false);
+public sealed record SubmitTaskRequest(string? Prompt, Guid? ConversationId = null, bool AutoApprove = false);
 
 /// <summary>
 /// Public view of a task. Mirrors the Core record without exposing internal types. Activity is the agent's steps so far
@@ -143,7 +132,6 @@ public sealed record TaskResponse(
     string? Model = null,
     string? ModelRequested = null,
     bool AutoApprove = false,
-    bool RealMachine = false,
     IReadOnlyList<TaskStepResponse>? Activity = null,
     TaskContextResponse? Context = null)
 {
@@ -159,7 +147,6 @@ public sealed record TaskResponse(
         task.Model,
         task.ModelRequested,
         task.AutoApprove,
-        task.RealMachine,
         task.Activity?.Select(step => new TaskStepResponse(step.Kind, step.Text)).ToList(),
         task.Context is { } context ? new TaskContextResponse(context.Used, context.Limit, context.Trimmed) : null);
 }

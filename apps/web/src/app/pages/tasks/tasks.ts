@@ -170,20 +170,9 @@ interface ChatSummary {
             [attr.aria-pressed]="autoMode()"
             title="Auto mode: the agent's changes run without asking"
           >Auto {{ autoMode() ? 'on' : 'off' }}</button>
-          <button
-            type="button"
-            class="auto-toggle host-toggle"
-            [class.on]="realMachine()"
-            (click)="toggleRealMachine()"
-            [attr.aria-pressed]="realMachine()"
-            title="Real machine: commands and scripts run on this computer instead of the sandbox"
-          >Real machine {{ realMachine() ? 'on' : 'off' }}</button>
         </header>
         @if (autoMode()) {
           <p class="auto-note small">Auto mode is on. File changes, script runs, and web fetches run without asking.</p>
-        }
-        @if (realMachine()) {
-          <p class="auto-note host-note small">Real machine is on. Commands and scripts run on this computer in PowerShell, with network, not in the sandbox.</p>
         }
         <div class="thread" #thread (scroll)="onThreadScroll()">
           @if (messages().length === 0) {
@@ -545,14 +534,6 @@ interface ChatSummary {
         background: var(--accent-soft);
         color: var(--accent);
       }
-      .host-toggle.on {
-        border-color: var(--danger);
-        background: transparent;
-        color: var(--danger);
-      }
-      .host-note {
-        color: var(--danger);
-      }
       .auto-note {
         margin: 0;
         padding: 6px 16px;
@@ -823,13 +804,6 @@ export class TasksComponent implements OnInit {
     this.autoMode.set(!this.autoMode());
   }
 
-  // Real machine: commands run on this computer instead of the sandbox. Off by default and after every reload.
-  readonly realMachine = signal(false);
-
-  toggleRealMachine(): void {
-    this.realMachine.set(!this.realMachine());
-  }
-
   // Models the providers offer, grouped by provider for the picker.
   readonly availableGroups = computed(() => {
     const groups = new Map<string, ModelView[]>();
@@ -925,7 +899,7 @@ export class TasksComponent implements OnInit {
     this.followingEnd = true;
     this.busy.set(true);
     this.error.set(null);
-    this.api.submitTask(text, crypto.randomUUID(), this.conversationId(), this.autoMode(), this.realMachine()).subscribe({
+    this.api.submitTask(text, crypto.randomUUID(), this.conversationId(), this.autoMode()).subscribe({
       next: () => {
         this.prompt = '';
         this.busy.set(false);
@@ -1122,7 +1096,7 @@ export class TasksComponent implements OnInit {
   private sendVoice(text: string): void {
     this.followingEnd = true;
     this.voiceState.set('thinking');
-    this.api.submitTask(text, crypto.randomUUID(), this.conversationId(), this.autoMode(), this.realMachine()).subscribe({
+    this.api.submitTask(text, crypto.randomUUID(), this.conversationId(), this.autoMode()).subscribe({
       next: () => this.refresh(),
       error: (err) => {
         this.error.set(describeError(err));

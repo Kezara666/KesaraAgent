@@ -8,16 +8,14 @@ public sealed class TaskService(ITaskStore store, ITaskDispatcher queue, TimePro
     /// <summary>
     /// Accepts a task. If the idempotency key was already used, returns the existing task
     /// and <c>Created</c> is false. With <paramref name="autoApprove"/>, the agent runs tools that change data without
-    /// holding them; with <paramref name="realMachine"/>, commands run on the host computer. The caller must already have
-    /// checked that the person may turn these on.
+    /// holding them. The caller must already have checked that the person may turn it on.
     /// </summary>
     public async Task<SubmitResult> SubmitAsync(
         string prompt,
         string? idempotencyKey,
         CancellationToken cancellationToken,
         Guid? conversationId = null,
-        bool autoApprove = false,
-        bool realMachine = false)
+        bool autoApprove = false)
     {
         if (string.IsNullOrWhiteSpace(prompt))
         {
@@ -49,8 +47,7 @@ public sealed class TaskService(ITaskStore store, ITaskDispatcher queue, TimePro
             CreatedAt: now,
             UpdatedAt: now,
             ConversationId: conversationId,
-            AutoApprove: autoApprove,
-            RealMachine: realMachine);
+            AutoApprove: autoApprove);
 
         await store.AddAsync(task, cancellationToken).ConfigureAwait(false);
         await queue.EnqueueAsync(task.Id, cancellationToken).ConfigureAwait(false);

@@ -1,20 +1,15 @@
-# Sandbox images
+# Sandbox
 
-Shell commands run in Docker containers with no network, a read-only filesystem, and the workspace as the only writable
-folder. The defaults are small, so commands that need more tools need a richer image.
+Agent commands and scripts run on this computer in PowerShell, in the workspace folder. Docker is used for one thing
+only: testing a tool that the Tool Forge generated, before it can be promoted. Generated tool code never runs on the
+host.
 
-| Need | Image | Build |
-|---|---|---|
-| bash commands (default) | `alpine:3.20` | none |
-| bash with `dotnet` and `git` | `kesara-agent/sandbox-bash:1` | `docker build -f deploy/sandbox/Dockerfile.bash-tools -t kesara-agent/sandbox-bash:1 deploy/sandbox` |
-| PowerShell (`pwsh`) with `git` | `kesara-agent/sandbox-pwsh:1` | `docker build -f deploy/sandbox/Dockerfile.powershell -t kesara-agent/sandbox-pwsh:1 deploy/sandbox` |
+Each test runs in a container with no network, a read-only filesystem, all capabilities dropped, and user 1000.
 
 Configuration (`appsettings` or environment variables):
 
 ```
-Agent__Sandbox__BashImage=kesara-agent/sandbox-bash:1
-Agent__Sandbox__PowerShellImage=kesara-agent/sandbox-pwsh:1
+Agent__Sandbox__ToolTestImage=mcr.microsoft.com/dotnet/sdk:10.0-alpine
 ```
 
-Only the configured images are allowed. A PowerShell command is refused when no PowerShell image is configured. It is
-never run on the host.
+The default image is shown above. Only the configured image is allowed.

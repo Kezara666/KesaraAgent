@@ -115,19 +115,6 @@ describe('AgentApi', () => {
     normal.flush({});
   });
 
-  it('sends real-machine mode only when it is on (FR-1.7)', () => {
-    api.submitTask('run the build', 'key-4', 'chat-1', true, true).subscribe();
-
-    const request = controller.expectOne('/api/v1/tasks');
-    expect(request.request.body).toEqual({
-      prompt: 'run the build',
-      conversationId: 'chat-1',
-      autoApprove: true,
-      realMachine: true,
-    });
-    request.flush({});
-  });
-
   it('approves and rejects through the approval endpoints (FR-9.7)', () => {
     api.approve('a1').subscribe();
     api.reject('a2').subscribe();

@@ -8,10 +8,8 @@ namespace Agent.Core.Tools;
 /// <summary>
 /// General-purpose tools the agent can use beyond the workspace: the clock, reading a web page, and a
 /// shell command. Reads run at once. Fetching a page sends a request outside the machine, so it is held for
-/// approval (ExternalSend). A shell command is held for approval (Write), and it also has to pass
-/// <see cref="CommandPolicy"/>; a command the policy does not allow is refused without running. In real-machine mode
-/// (<see cref="RunLocation.IsHost"/>) the owner has chosen to run commands on their own computer: the command is any
-/// PowerShell command, the policy list does not apply, and the time limit is longer.
+/// approval (ExternalSend). A shell command runs in PowerShell on the owner's computer, in the workspace folder, and it
+/// is held for approval (Write) unless the owner turned on Auto for the task.
 /// </summary>
 public sealed class GeneralToolProvider(IShellRunner shell, IWebFetcher web, TimeProvider clock) : IToolProvider
 {
@@ -20,26 +18,18 @@ public sealed class GeneralToolProvider(IShellRunner shell, IWebFetcher web, Tim
     public const string ShellName = "shell_run";
 
     private const int MaxOutputCharacters = 8000;
-    private static readonly TimeSpan ShellTimeout = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan HostShellTimeout = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan ShellTimeout = TimeSpan.FromMinutes(10);
 
     private static readonly IReadOnlyList<ToolDescriptor> Tools =
     [
         new(TimeName, SideEffect.ReadOnly, [], "Get the current date and time in UTC. Use it for anything that depends on today's date."),
         new(WebFetchName, SideEffect.ExternalSend, ["url"], "Fetch a public https web page and return its text. Local and private addresses are refused."),
-        new(ShellName, SideEffect.Write, ["command"], "Run one allowlisted command in the sandbox (for example dotnet, git status, ls, cat). Pipes, chaining, and redirection are refused."),
-    ];
-
-    private static readonly IReadOnlyList<ToolDescriptor> HostTools =
-    [
-        Tools[0],
-        Tools[1],
         new(ShellName, SideEffect.Write, ["command"], "Run a PowerShell command on the person's Windows computer, in the workspace folder, with network access. Any command is allowed, including pipes and scripts."),
     ];
 
-    public ToolDescriptor? Find(string name) => List().FirstOrDefault(tool => tool.Name == name);
+    public ToolDescriptor? Find(string name) => Tools.FirstOrDefault(tool => tool.Name == name);
 
-    public IReadOnlyList<ToolDescriptor> List() => RunLocation.IsHost ? HostTools : Tools;
+    public IReadOnlyList<ToolDescriptor> List() => Tools;
 
     public async Task<string> InvokeAsync(string tool, IReadOnlyDictionary<string, string> inputs, string idempotencyKey, CancellationToken cancellationToken)
     {
@@ -62,22 +52,8 @@ public sealed class GeneralToolProvider(IShellRunner shell, IWebFetcher web, Tim
             case ShellName:
                 {
                     var command = Required(inputs, "command");
-                    if (RunLocation.IsHost)
-                    {
-                        return Truncate(Describe(await shell.RunAsync(
-                                new ShellRequest(command, ShellKind.PowerShell, HostShellTimeout),
-                                cancellationToken)
-                            .ConfigureAwait(false)));
-                    }
-
-                    var decision = CommandPolicy.Evaluate(command);
-                    if (decision.Outcome != CommandOutcome.Allowed)
-                    {
-                        return "Not run. " + decision.Reason;
-                    }
-
                     var result = await shell.RunAsync(
-                            new ShellRequest(command, ShellKind.Bash, ShellTimeout),
+                            new ShellRequest(command, ShellKind.PowerShell, ShellTimeout),
                             cancellationToken)
                         .ConfigureAwait(false);
 

@@ -152,27 +152,6 @@ public sealed class TaskApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.True((await allowed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("autoApprove").GetBoolean());
     }
 
-    [Fact]
-    public async Task FR17RealMachineNeedsTheAdminScope()
-    {
-        using var admin = factory.CreateClient();
-        admin.DefaultRequestHeaders.Authorization = new("Bearer", ApiFactory.TestToken);
-        var issued = await admin.PostAsJsonAsync("/api/v1/tokens", new { name = $"act-{Guid.NewGuid():N}", scopes = ActScopes });
-        issued.EnsureSuccessStatusCode();
-        var actToken = (await issued.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
-        using var actor = factory.CreateClient();
-        actor.DefaultRequestHeaders.Authorization = new("Bearer", actToken);
-
-        var refused = await actor.PostAsJsonAsync("/api/v1/tasks", new { prompt = "build it", realMachine = true });
-        var allowed = await admin.PostAsJsonAsync("/api/v1/tasks", new { prompt = "build it", realMachine = true });
-
-        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
-        Assert.Equal(HttpStatusCode.Accepted, allowed.StatusCode);
-        var body = await allowed.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.True(body.GetProperty("realMachine").GetBoolean());
-        Assert.False(body.GetProperty("autoApprove").GetBoolean());
-    }
-
     private static async Task<JsonElement> WaitForTerminalStatusAsync(HttpClient client, string id)
     {
         var deadline = DateTimeOffset.UtcNow.Add(PollTimeout);

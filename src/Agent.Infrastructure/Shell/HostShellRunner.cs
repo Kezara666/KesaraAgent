@@ -5,8 +5,7 @@ using Agent.Core.Shell;
 namespace Agent.Infrastructure.Shell;
 
 /// <summary>
-/// Runs a command on this computer, in the workspace folder, for an agent run in real-machine mode. The owner turns
-/// this on per task. The command sees the machine's environment except variables that look like secrets, so API keys
+/// Runs a command on this computer, in the workspace folder. Every agent command and script runs here. The command sees the machine's environment except variables that look like secrets, so API keys
 /// and tokens of the agent itself are not handed to the command. A timeout stops the whole process tree.
 /// </summary>
 public sealed partial class HostShellRunner(string workingDirectory) : IShellRunner

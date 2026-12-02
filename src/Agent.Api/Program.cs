@@ -52,24 +52,11 @@ builder.Services.AddAgentInfrastructure(
     builder.Configuration["Agent:ModelSelectionPath"]
         ?? Path.Combine(builder.Environment.ContentRootPath, "data", "model-selection.json"));
 
-// Shell commands run in the Docker sandbox. Images are configured and allowlisted. Only an agent run that the owner
-// put in real-machine mode sends its commands to the host instead (RunLocation); generated tools never do.
-var bashImage = builder.Configuration["Agent:Sandbox:BashImage"] ?? "alpine:3.20";
-var powerShellImage = builder.Configuration["Agent:Sandbox:PowerShellImage"];
+// Agent commands and scripts run on this computer, in the workspace folder. Changes still wait for approval unless the
+// owner turns on Auto. Docker is used only to test generated tools (ToolForge), which never run on the host.
 var toolTestImage = builder.Configuration["Agent:Sandbox:ToolTestImage"] ?? "mcr.microsoft.com/dotnet/sdk:10.0-alpine";
-var allowedImages = new HashSet<string>(StringComparer.Ordinal) { bashImage, toolTestImage };
-if (!string.IsNullOrWhiteSpace(powerShellImage))
-{
-    allowedImages.Add(powerShellImage);
-}
-builder.Services.AddSingleton<ISandboxRunner>(_ => new DockerSandboxRunner(allowedImages));
-builder.Services.AddSingleton<IShellRunner>(provider => new RoutingShellRunner(
-    new SandboxShellRunner(
-        provider.GetRequiredService<ISandboxRunner>(),
-        Path.GetFullPath(workspaceRoot),
-        bashImage,
-        powerShellImage),
-    new HostShellRunner(Path.GetFullPath(workspaceRoot))));
+builder.Services.AddSingleton<ISandboxRunner>(_ => new DockerSandboxRunner(new HashSet<string>(StringComparer.Ordinal) { toolTestImage }));
+builder.Services.AddSingleton<IShellRunner>(_ => new HostShellRunner(Path.GetFullPath(workspaceRoot)));
 // Tools for plans: the configured MCP servers, plus the sandboxed test runner for generated tools.
 // Only tools declared in configuration are offered to the planner (FR-9.13).
 var mcpServers = builder.Configuration.GetSection("Agent:McpServers").Get<List<McpServerOptions>>() ?? [];
