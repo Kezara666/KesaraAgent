@@ -26,8 +26,10 @@ public sealed class TaskApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task FR81TaskSubmittedWithUiAbsentRunsToDone()
+    public async Task FR81TaskSubmittedWithUiAbsentRunsToTheEnd()
     {
+        // The test API has no real model, only the offline fallback. The task still runs to the end with no UI open,
+        // and it is reported as failed with the offline explanation, because no model did the work (FR-4.4).
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new("Bearer", ApiFactory.TestToken);
 
@@ -39,8 +41,9 @@ public sealed class TaskApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.False(string.IsNullOrEmpty(id));
 
         var status = await WaitForTerminalStatusAsync(client, id!);
-        Assert.Equal("Done", status.GetProperty("status").GetString());
-        Assert.False(string.IsNullOrWhiteSpace(status.GetProperty("result").GetString()));
+        Assert.Equal("Failed", status.GetProperty("status").GetString());
+        Assert.Equal("NoModelAnswered", status.GetProperty("error").GetString());
+        Assert.StartsWith("[offline]", status.GetProperty("result").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

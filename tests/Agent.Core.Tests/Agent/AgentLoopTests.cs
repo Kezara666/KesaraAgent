@@ -291,6 +291,55 @@ public sealed class AgentLoopTests
         Assert.DoesNotContain("Real-machine", model.Seen[0][0].Content, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task FR52RunReportsThinkingToolStepsAndContextAsItGoes()
+    {
+        var tools = new FakeTools();
+        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
+            ? new ModelAnswer("The value is 42.", [], 900, 5, "p", Reasoning: "I have the value now.", ContextTokens: 8000)
+            : CallTool("lookup", ("key", "answer")) with { Reasoning = "I should look it up.", InputTokens = 400, ContextTokens = 8000 });
+        var loop = Loop(model, tools);
+        var reports = new List<AgentProgress>();
+
+        var result = await loop.RunAsync(
+            "what is the answer?",
+            "alice",
+            "run-progress",
+            null,
+            CancellationToken.None,
+            onProgress: (progress, _) =>
+            {
+                reports.Add(progress);
+                return Task.CompletedTask;
+            });
+
+        // One report after each answer and each tool call, so the page can show steps while the run goes.
+        Assert.Equal(3, reports.Count);
+        Assert.Equal(new AgentStep(AgentActivity.Thinking, "I should look it up."), reports[0].Steps.Single());
+        Assert.Equal(new ContextUse(400, 8000, false), reports[0].Context);
+        Assert.Equal(new AgentStep(AgentActivity.Tool, "lookup key=answer → done"), reports[1].Steps[1]);
+        Assert.NotNull(result.Activity);
+        Assert.Equal(
+            [AgentActivity.Thinking, AgentActivity.Tool, AgentActivity.Thinking],
+            result.Activity.Select(step => step.Kind));
+        Assert.Equal(new ContextUse(900, 8000, false), result.Context);
+    }
+
+    [Fact]
+    public async Task FR52HeldCallShowsAsWaitingForApprovalInTheSteps()
+    {
+        var tools = new FakeTools();
+        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
+            ? new ModelAnswer("Proposed.", [], 1, 1, "p")
+            : CallTool("write_note", ("text", "hello\nworld")));
+        var loop = Loop(model, tools);
+
+        var result = await loop.RunAsync("save a note", "alice", "run-held-steps", null, CancellationToken.None);
+
+        Assert.NotNull(result.Activity);
+        Assert.Contains(new AgentStep(AgentActivity.Tool, "write_note text=(11 characters) → waiting for approval"), result.Activity);
+    }
+
     private static AgentLoop Loop(ILlmClient model, FakeTools tools, InMemoryApprovalStore? approvals = null, InMemoryAuditLog? audit = null)
     {
         var registry = new ToolRegistry([tools]);

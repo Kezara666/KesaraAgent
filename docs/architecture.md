@@ -54,7 +54,7 @@ Each folder is one concern. Ports are interfaces that Infrastructure implements.
 ### 3.2 `Tasks/`: chat and background work
 - `AgentTask.cs`, `AgentTaskStatus.cs`: a task (prompt, status, result, error, timestamps, `ConversationId`). Statuses: Queued, Running, WaitingApproval, Done, Failed, Cancelled.
 - `TaskService.cs`: `SubmitAsync` enforces idempotency (same key returns the existing task). Also `GetAsync`, `ListAsync`, and a store health check.
-- `TaskProcessor.cs`: runs one task. It builds history from completed tasks in the same conversation (`MaxConversationTasks = 100`, `MaxHistoryTurns = 10`, answers cut to `MaxAnswerCharacters = 2000`). It then calls `AgentLoop` and saves the result. If approvals are pending, the reply ends with `Waiting for approval: <ids>`.
+- `TaskProcessor.cs`: runs one task. It builds history from completed tasks in the same conversation (`MaxConversationTasks = 100`, `MaxHistoryTurns = 10`, answers cut to `MaxAnswerCharacters = 2000`). It then calls `AgentLoop` and saves the result. If approvals are pending, the reply ends with `Waiting for approval: <ids>`. If the final answer came from the offline fallback (`LlmRouter.OfflineProfileId`), the task is saved as Failed with error `NoModelAnswered`, keeping the offline text as its result, because no model did the work.
 - `TaskRecovery.cs`: at startup, re-queues tasks left in Queued or Running, so a restart loses nothing.
 - `ITaskStore.cs`, `ITaskDispatcher.cs`: ports for storage and for the queue.
 
@@ -63,8 +63,9 @@ Each folder is one concern. Ports are interfaces that Infrastructure implements.
 - `IModelProvider.cs`: one provider (for example NVIDIA NIM). Defines `ProviderReply`, `ProviderFailureKind`, `ProviderException`, and `LlmUnavailableException`.
 - `LlmRouter.cs`: the only path to models. For each call it picks an eligible profile (enabled, tool-calling if needed, enough context), checks the daily token budget, and retries transient failures with backoff up to `MaxAttempts` (clamped 1..5). It falls back to the next profile. It raises a quota alert once per profile per day when usage passes 80%. It also estimates tokens (`length / 4`). When a conversation is longer than a profile's context, `FitToContext` replaces older tool results with a short note, oldest first, keeping the newest round of results and every user and assistant turn; if that is still too long, the profile is skipped and `context-too-long` is recorded.
 - `LlmTypes.cs`: `ModelProfile` (id, provider, model, tool-calling flag, context size, daily budget, enabled, max attempts), `LlmRequest`, `LlmResponse`.
-- `IUsageLedger.cs`, `IQuotaAlerts.cs`: ports for usage tracking and alerts.
-- `../Ports/ILlmClient.cs`: the interface `AgentLoop` uses. `ModelAnswer` carries text, tool calls, token counts, and the profile id.
+- `IUsageLedger.cs`, `IQuotaAlerts.cs`: ports for usage tracking and alerts. `UnmeteredProviders` lists keyless providers (local Ollama), whose models have no daily budget.
+- `../Ports/ILlmClient.cs`: the interface `AgentLoop` uses. `ModelAnswer` carries text, tool calls, token counts, the profile id, the model's reasoning when the provider returns it (`reasoning` or `reasoning_content`), the profile's context size, and whether `FitToContext` had to shorten the conversation.
+- `../Agent/AgentActivity.cs`: collects the steps of one run (thinking, text said beside tool calls, and tool calls with their outcome) and the latest context use. Long text is capped, file content is shown only by its length, and at most 150 steps are kept. `AgentLoop.RunAsync` reports a snapshot after each model answer and tool call through `onProgress`; `TaskProcessor` saves it on the task, so the chat page shows the steps and a context bar while the task runs. `GET /api/v1/models` also returns each model's tokens used today and its daily budget (null when unlimited).
 
 ### 3.4 `Workflows/`: tool registry and multi-step plans
 - `ToolRegistry.cs`: merges every `IToolProvider` (workspace tools, the run tool, MCP tools) into one catalog. `Find`, `List`, and `InvokeAsync`.
@@ -140,7 +141,7 @@ Schema change rule (from `CLAUDE.md`): on SQLite, delete the local `agent.db` af
 
 ### 4.2 LLM (`Llm/`)
 - `OpenAiCompatibleProvider.cs`: one class for every OpenAI-compatible API. Sends a `WireRequest` with lowercase JSON names (the APIs reject PascalCase), `tool_choice: auto`, and tools. Parses `tool_calls` and usage. Wire records and response classes are at the bottom of the file.
-- `OfflineModelProvider.cs`: id `offline`. A last-resort provider that needs no network and no key. It keeps the system finishing tasks when every hosted provider is down or over budget (FR-4.4). It does not reason; it reports.
+- `OfflineModelProvider.cs`: id `offline`. A last-resort provider that needs no network and no key. It keeps the system finishing tasks when every hosted provider is down or over budget (FR-4.4). It does not reason; it reports. A task that ends with its answer is marked Failed, not Done. `OpenAiCompatibleProvider` also treats a tool call whose arguments are cut off (not valid JSON) as an Unavailable failure, so the router falls back instead of crashing.
 - `EfUsageLedger.cs`: daily token totals per profile.
 - `ProviderOptions.cs`, `ModelProfileOptions.cs`: configuration shapes bound from `appsettings` or environment variables.
 

@@ -99,7 +99,16 @@ public sealed class OpenAiCompatibleProvider(
                 ?? throw new ProviderException(ProviderFailureKind.Unavailable, "Empty response.");
 
             var message = payload.Choices.FirstOrDefault()?.Message;
-            var calls = (message?.ToolCalls ?? []).Select(ToModelCall).ToList();
+            List<ModelToolCall> calls;
+            try
+            {
+                calls = (message?.ToolCalls ?? []).Select(ToModelCall).ToList();
+            }
+            catch (JsonException)
+            {
+                // A reply cut off at the output limit can end inside a tool call's arguments.
+                throw new ProviderException(ProviderFailureKind.Unavailable, "Tool call arguments were not valid JSON.");
+            }
             var text = message?.Content;
             if (string.IsNullOrEmpty(text) && calls.Count == 0)
             {
@@ -107,11 +116,13 @@ public sealed class OpenAiCompatibleProvider(
             }
 
             var lastUser = turns.LastOrDefault(turn => turn.Role == "user")?.Content ?? string.Empty;
+            var reasoning = message?.Reasoning ?? message?.ReasoningContent;
             return new ChatReply(
                 text,
                 calls,
                 payload.Usage?.PromptTokens ?? EstimateTokens(lastUser),
-                payload.Usage?.CompletionTokens ?? EstimateTokens(text ?? string.Empty));
+                payload.Usage?.CompletionTokens ?? EstimateTokens(text ?? string.Empty),
+                string.IsNullOrWhiteSpace(reasoning) ? null : reasoning.Trim());
         }
     }
 
@@ -220,6 +231,13 @@ public sealed class OpenAiCompatibleProvider(
 
         [JsonPropertyName("tool_calls")]
         public List<ResponseToolCall>? ToolCalls { get; init; }
+
+        /// <summary>The model's thinking. Ollama sends it as "reasoning"; some servers use "reasoning_content".</summary>
+        [JsonPropertyName("reasoning")]
+        public string? Reasoning { get; init; }
+
+        [JsonPropertyName("reasoning_content")]
+        public string? ReasoningContent { get; init; }
     }
 
     public sealed class ResponseToolCall

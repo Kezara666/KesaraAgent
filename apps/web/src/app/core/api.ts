@@ -26,6 +26,64 @@ export interface TaskView {
   autoApprove?: boolean;
   /** True when the task ran its commands on the host computer instead of the sandbox. */
   realMachine?: boolean;
+  /** The agent's steps so far: its thinking, messages, and tool calls. Grows while the task runs. */
+  activity?: TaskStepView[] | null;
+  /** How full the model's context was on its latest call. Null before the first call. */
+  context?: TaskContextView | null;
+}
+
+/** True while the agent is still working on the task. */
+export function isActive(task: TaskView): boolean {
+  return task.status === 'Queued' || task.status === 'Running';
+}
+
+export interface TaskStepView {
+  kind: 'thinking' | 'message' | 'tool' | string;
+  text: string;
+}
+
+export interface TaskContextView {
+  used: number;
+  /** 0 when the model's context size is unknown. */
+  limit: number;
+  /** True when old tool output was shortened to fit the model. */
+  trimmed: boolean;
+}
+
+/** "12.3k / 32k tokens (38%)", or "12.3k tokens" when the limit is unknown. */
+export function describeContext(context: TaskContextView): string {
+  const used = formatTokens(context.used);
+  if (context.limit <= 0) {
+    return `${used} tokens`;
+  }
+  const percent = Math.min(100, Math.round((context.used / context.limit) * 100));
+  return `${used} / ${formatTokens(context.limit)} tokens (${percent}%)`;
+}
+
+/** The share of the context in use, from 0 to 100, or 0 when the limit is unknown. */
+export function contextPercent(context: TaskContextView): number {
+  return context.limit > 0 ? Math.min(100, Math.round((context.used / context.limit) * 100)) : 0;
+}
+
+/** 950 → "950", 12_345 → "12.3k", 128_000 → "128k", 1_500_000 → "1.5M". */
+export function formatTokens(tokens: number): string {
+  if (tokens < 1000) {
+    return `${tokens}`;
+  }
+  if (tokens < 1_000_000) {
+    const k = tokens / 1000;
+    return `${k >= 100 || Number.isInteger(k) ? Math.round(k) : k.toFixed(1)}k`;
+  }
+  const m = tokens / 1_000_000;
+  return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+}
+
+/** "Context 32k · 1.2k used today", with the budget when the model has one. */
+export function describeModelUsage(model: ModelView): string {
+  const used = model.usedToday ?? 0;
+  const budget = model.dailyTokenBudget;
+  const today = budget ? `${formatTokens(used)} / ${formatTokens(budget)} today` : `${formatTokens(used)} used today`;
+  return `Context ${formatTokens(model.contextTokens)} · ${today}`;
 }
 
 export interface ApprovalView {
@@ -82,6 +140,10 @@ export interface ModelView {
   supportsToolCalling: boolean | null;
   contextTokens: number;
   configured: boolean;
+  /** Tokens the model used today (UTC). */
+  usedToday?: number;
+  /** The model's daily token budget, or null when it has no limit (a local model). */
+  dailyTokenBudget?: number | null;
 }
 
 export interface ModelListView {

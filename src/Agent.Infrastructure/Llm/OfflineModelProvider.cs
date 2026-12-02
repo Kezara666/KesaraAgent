@@ -8,7 +8,7 @@ namespace Agent.Infrastructure.Llm;
 /// </summary>
 public sealed class OfflineModelProvider : IModelProvider
 {
-    public const string Id = "offline";
+    public const string Id = LlmRouter.OfflineProfileId;
 
     public string ProviderId => Id;
 

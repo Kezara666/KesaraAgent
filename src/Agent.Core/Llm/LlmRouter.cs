@@ -22,6 +22,12 @@ public sealed class LlmRouter(
 {
     public const int MaxAttemptsLimit = 5;
 
+    /// <summary>
+    /// Profile id of the last-resort offline provider. It only reports that no model could answer, so an answer from it
+    /// means the real work did not happen.
+    /// </summary>
+    public const string OfflineProfileId = "offline";
+
     /// <summary>Told to a picked model that cannot use tools, so it does not pretend to read or change files.</summary>
     public const string ChatOnlyNote =
         "This model cannot use tools in this conversation. Answer in plain text. Do not claim to read, search, create, edit, or run anything.";
@@ -39,18 +45,28 @@ public sealed class LlmRouter(
         ArgumentException.ThrowIfNullOrEmpty(request.Prompt);
 
         var turns = new[] { new ChatTurn("user", request.Prompt) };
-        var (reply, profile, _, _) = await RouteAsync(turns, [], request.RequiresToolCalling, cancellationToken).ConfigureAwait(false);
+        var (reply, profile, _, _, _) = await RouteAsync(turns, [], request.RequiresToolCalling, cancellationToken).ConfigureAwait(false);
         return new LlmResponse(reply.Text ?? string.Empty, profile.Id, profile.Model, reply.InputTokens + reply.OutputTokens);
     }
 
     public async Task<ModelAnswer> ChatAsync(IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools, CancellationToken cancellationToken)
     {
-        var (reply, profile, requested, chatOnly) = await RouteAsync(turns, tools, requiresToolCalling: tools.Count > 0, cancellationToken)
+        var (reply, profile, requested, chatOnly, trimmed) = await RouteAsync(turns, tools, requiresToolCalling: tools.Count > 0, cancellationToken)
             .ConfigureAwait(false);
-        return new ModelAnswer(reply.Text, reply.ToolCalls, reply.InputTokens, reply.OutputTokens, profile.Id, requested, chatOnly);
+        return new ModelAnswer(
+            reply.Text,
+            reply.ToolCalls,
+            reply.InputTokens,
+            reply.OutputTokens,
+            profile.Id,
+            requested,
+            chatOnly,
+            reply.Reasoning,
+            profile.ContextTokens,
+            trimmed);
     }
 
-    private async Task<(ChatReply Reply, ModelProfile Profile, string? Requested, bool ChatOnly)> RouteAsync(
+    private async Task<(ChatReply Reply, ModelProfile Profile, string? Requested, bool ChatOnly, bool Trimmed)> RouteAsync(
         IReadOnlyList<ChatTurn> turns,
         IReadOnlyList<ModelTool> tools,
         bool requiresToolCalling,
@@ -103,7 +119,7 @@ public sealed class LlmRouter(
                     await ledger.AddAsync(profile.Id, today, tokens, cancellationToken).ConfigureAwait(false);
                     await MaybeAlertAsync(profile, today, used + tokens, cancellationToken).ConfigureAwait(false);
 
-                    return (reply, profile, requested, chatOnly);
+                    return (reply, profile, requested, chatOnly, !ReferenceEquals(fitted, turns));
                 }
                 catch (ProviderException exception) when (IsTransient(exception.Kind) && attempt < limit)
                 {

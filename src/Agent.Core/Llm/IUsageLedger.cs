@@ -7,3 +7,9 @@ public interface IUsageLedger
 
     Task AddAsync(string profileId, DateOnly day, long tokens, CancellationToken cancellationToken);
 }
+
+/// <summary>
+/// Providers that need no API key, such as a local Ollama server. Their models cost nothing, so they have no daily
+/// token budget. The router and the model list both read this set.
+/// </summary>
+public sealed record UnmeteredProviders(IReadOnlySet<string> Ids);

@@ -27,5 +27,13 @@ public sealed record ChatTurn(
     IReadOnlyList<ModelToolCall>? ToolCalls = null,
     string? ToolCallId = null);
 
-/// <summary>The model's answer: text, tool calls, or both, with the token counts it reported.</summary>
-public sealed record ChatReply(string? Text, IReadOnlyList<ModelToolCall> ToolCalls, long InputTokens, long OutputTokens);
+/// <summary>
+/// The model's answer: text, tool calls, or both, with the token counts it reported. Reasoning is the model's own
+/// thinking before it answered, when the provider returns it (thinking models such as Spark do); otherwise null.
+/// </summary>
+public sealed record ChatReply(
+    string? Text,
+    IReadOnlyList<ModelToolCall> ToolCalls,
+    long InputTokens,
+    long OutputTokens,
+    string? Reasoning = null);

@@ -22,6 +22,8 @@ public interface ILlmClient
 /// <summary>A conversation answer from the routed model, with the profile that produced it.</summary>
 /// ProfileId is the profile that actually answered; it can differ from RequestedProfileId (the picked model, or null for automatic) after a fallback.
 /// ChatOnly means the picked model cannot use tools, so the answer was given without them.
+/// Reasoning is the model's own thinking, when the provider returns it. ContextTokens is the answering profile's context
+/// size (0 when unknown), and ContextTrimmed says older tool output was shortened so the conversation would fit.
 public sealed record ModelAnswer(
     string? Text,
     IReadOnlyList<ModelToolCall> ToolCalls,
@@ -29,4 +31,7 @@ public sealed record ModelAnswer(
     long OutputTokens,
     string ProfileId,
     string? RequestedProfileId = null,
-    bool ChatOnly = false);
+    bool ChatOnly = false,
+    string? Reasoning = null,
+    int ContextTokens = 0,
+    bool ContextTrimmed = false);

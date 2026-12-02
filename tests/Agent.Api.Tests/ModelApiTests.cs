@@ -37,6 +37,20 @@ public sealed class ModelApiTests(ApiFactory factory) : IClassFixture<ApiFactory
     }
 
     [Fact]
+    public async Task FR43EachModelShowsItsContextSizeAndTodaysUse()
+    {
+        using var client = AuthorizedClient();
+
+        var body = await client.GetFromJsonAsync<JsonElement>("/api/v1/models");
+
+        var offline = body.GetProperty("models").EnumerateArray().Single(model => model.GetProperty("id").GetString() == "offline");
+        Assert.True(offline.GetProperty("contextTokens").GetInt32() > 0);
+        Assert.True(offline.GetProperty("usedToday").GetInt64() >= 0);
+        // The offline model has no daily limit, so its budget is null rather than a huge number.
+        Assert.Equal(JsonValueKind.Null, offline.GetProperty("dailyTokenBudget").ValueKind);
+    }
+
+    [Fact]
     public async Task AnUnknownModelIsRefused()
     {
         using var client = AuthorizedClient();

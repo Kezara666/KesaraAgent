@@ -57,6 +57,7 @@ public static class ServiceCollectionExtensions
         // The profiles are built once. The router, the model picker API, and the chat header all read this list.
         var profiles = BuildProfiles(profileOptions, providerOptions);
         services.AddSingleton<IReadOnlyList<ModelProfile>>(profiles);
+        services.AddSingleton(new UnmeteredProviders(UnmeteredProviderIds(providerOptions)));
         services.AddSingleton<IModelSelection>(new FileModelSelection(modelSelectionPath));
         services.AddSingleton<IModelCapabilities>(_ => new OllamaModelCapabilities(
             providerOptions,
@@ -81,7 +82,7 @@ public static class ServiceCollectionExtensions
             serviceProvider.GetService<IQuotaAlerts>(),
             selection: serviceProvider.GetRequiredService<IModelSelection>(),
             capabilities: serviceProvider.GetRequiredService<IModelCapabilities>(),
-            unmeteredProviders: UnmeteredProviders(providerOptions)));
+            unmeteredProviders: UnmeteredProviderIds(providerOptions)));
 
         services.AddSingleton<IWorkspaceFileSystem>(_ => new LocalWorkspaceFileSystem(workspaceRoot));
         services.AddSingleton<IWorkspaceCheckpoints>(_ => new GitWorkspaceCheckpoints(Path.GetFullPath(workspaceRoot)));
@@ -112,7 +113,7 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>Providers that need no API key, such as a local Ollama server. They cost nothing, so they have no daily budget.</summary>
-    private static HashSet<string> UnmeteredProviders(IReadOnlyList<ProviderOptions> providers) =>
+    private static HashSet<string> UnmeteredProviderIds(IReadOnlyList<ProviderOptions> providers) =>
         providers.Where(provider => string.IsNullOrEmpty(provider.ApiKeyVariable))
             .Select(provider => provider.Id)
             .ToHashSet(StringComparer.Ordinal);
@@ -120,7 +121,7 @@ public static class ServiceCollectionExtensions
     /// <summary>Configured profiles in order, with the offline profile always last so the system never stops.</summary>
     public static List<ModelProfile> BuildProfiles(IReadOnlyList<ModelProfileOptions> options, IReadOnlyList<ProviderOptions> providers)
     {
-        var unmetered = UnmeteredProviders(providers);
+        var unmetered = UnmeteredProviderIds(providers);
         var profiles = options.Select(profile => new ModelProfile(
                 profile.Id,
                 profile.ProviderId,

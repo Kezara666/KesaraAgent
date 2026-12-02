@@ -13,6 +13,9 @@ public sealed class TaskProcessor(ITaskStore store, AgentLoop agent, TimeProvide
     private const int MaxHistoryTurns = 10;
     private const int MaxAnswerCharacters = 2000;
 
+    /// <summary>Error stored on a task whose final answer came from the offline fallback.</summary>
+    public const string NoModelAnsweredError = "NoModelAnswered";
+
     public async Task ProcessAsync(Guid taskId, CancellationToken cancellationToken)
     {
         var task = await store.GetAsync(taskId, cancellationToken).ConfigureAwait(false);
@@ -23,6 +26,13 @@ public sealed class TaskProcessor(ITaskStore store, AgentLoop agent, TimeProvide
 
         var running = task with { Status = AgentTaskStatus.Running, UpdatedAt = clock.GetUtcNow() };
         await store.UpdateAsync(running, cancellationToken).ConfigureAwait(false);
+
+        // Each step is saved as it happens, so a person watching the task sees the thinking and the tool calls live.
+        async Task SaveProgressAsync(AgentProgress progress, CancellationToken token)
+        {
+            running = running with { Activity = progress.Steps, Context = progress.Context, UpdatedAt = clock.GetUtcNow() };
+            await store.UpdateAsync(running, token).ConfigureAwait(false);
+        }
 
         try
         {
@@ -36,18 +46,24 @@ public sealed class TaskProcessor(ITaskStore store, AgentLoop agent, TimeProvide
                     history,
                     task.ConversationId,
                     task.AutoApprove,
-                    task.RealMachine)
+                    task.RealMachine,
+                    SaveProgressAsync)
                 .ConfigureAwait(false);
             var text = run.PendingApprovals.Count == 0
                 ? run.Text
                 : $"{run.Text}\n\nWaiting for approval: {string.Join(", ", run.PendingApprovals)}";
 
+            // The offline fallback only says that no model answered. The task did not finish, so it must not look done.
+            var noModel = run.ModelUsed == LlmRouter.OfflineProfileId;
             var done = running with
             {
-                Status = AgentTaskStatus.Done,
+                Status = noModel ? AgentTaskStatus.Failed : AgentTaskStatus.Done,
+                Error = noModel ? NoModelAnsweredError : null,
                 Result = text,
                 Model = run.ModelUsed,
                 ModelRequested = run.ModelRequested,
+                Activity = run.Activity ?? running.Activity,
+                Context = run.Context ?? running.Context,
                 UpdatedAt = clock.GetUtcNow(),
             };
             await store.UpdateAsync(done, cancellationToken).ConfigureAwait(false);

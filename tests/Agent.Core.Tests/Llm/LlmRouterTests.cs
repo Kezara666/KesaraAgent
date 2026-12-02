@@ -141,6 +141,19 @@ public sealed class LlmRouterTests
         Assert.Equal("call-1", sent[3].ToolCallId);
         Assert.Equal(new string('n', 1_200), sent[^1].Content);
         Assert.Equal("read the files", sent[1].Content);
+        Assert.True(answer.ContextTrimmed);
+        Assert.Equal(1_000, answer.ContextTokens);
+    }
+
+    [Fact]
+    public async Task FR43AnAnswerThatFitWithoutShorteningSaysSo()
+    {
+        var router = Build([Profile("big", "p1", contextTokens: 32_000)], [new RecordingProvider("p1")]);
+
+        var answer = await router.ChatAsync([new ChatTurn("user", "hi")], [new ModelTool("lookup", "Look up.", ["key"])], CancellationToken.None);
+
+        Assert.False(answer.ContextTrimmed);
+        Assert.Equal(32_000, answer.ContextTokens);
     }
 
     [Fact]

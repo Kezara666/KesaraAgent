@@ -126,7 +126,11 @@ public static class TaskEndpoints
 /// <param name="RealMachine">Optional. True runs commands and scripts on this computer instead of the sandbox. Needs the admin scope.</param>
 public sealed record SubmitTaskRequest(string? Prompt, Guid? ConversationId = null, bool AutoApprove = false, bool RealMachine = false);
 
-/// <summary>Public view of a task. Mirrors the Core record without exposing internal types.</summary>
+/// <summary>
+/// Public view of a task. Mirrors the Core record without exposing internal types. Activity is the agent's steps so far
+/// (thinking, messages, and tool calls) and grows while the task runs. Context is how full the model's context was on
+/// its latest call, or null before the first call.
+/// </summary>
 public sealed record TaskResponse(
     Guid Id,
     string Status,
@@ -139,7 +143,9 @@ public sealed record TaskResponse(
     string? Model = null,
     string? ModelRequested = null,
     bool AutoApprove = false,
-    bool RealMachine = false)
+    bool RealMachine = false,
+    IReadOnlyList<TaskStepResponse>? Activity = null,
+    TaskContextResponse? Context = null)
 {
     public static TaskResponse From(AgentTask task) => new(
         task.Id,
@@ -153,5 +159,13 @@ public sealed record TaskResponse(
         task.Model,
         task.ModelRequested,
         task.AutoApprove,
-        task.RealMachine);
+        task.RealMachine,
+        task.Activity?.Select(step => new TaskStepResponse(step.Kind, step.Text)).ToList(),
+        task.Context is { } context ? new TaskContextResponse(context.Used, context.Limit, context.Trimmed) : null);
 }
+
+/// <summary>One step of a task: kind is thinking, message, or tool.</summary>
+public sealed record TaskStepResponse(string Kind, string Text);
+
+/// <summary>Context use on the latest model call. Limit is 0 when the model's context size is unknown.</summary>
+public sealed record TaskContextResponse(long Used, int Limit, bool Trimmed);

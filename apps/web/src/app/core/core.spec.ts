@@ -4,7 +4,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { AuthStore } from './auth';
 import { authInterceptor } from './auth.interceptor';
-import { AgentApi, describeError } from './api';
+import { AgentApi, contextPercent, describeContext, describeError, describeModelUsage, formatTokens, isActive, ModelView, TaskView } from './api';
 import { cancelSpeech, createRecognizer, detectSpeech, speak, speakAndWait } from './speech';
 
 describe('AuthStore', () => {
@@ -235,5 +235,42 @@ describe('speech', () => {
     cancelSpeech({ speechSynthesis: synth });
 
     expect(synth.cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('context and usage labels (FR-4.3)', () => {
+  it('shortens token counts', () => {
+    expect(formatTokens(950)).toBe('950');
+    expect(formatTokens(12_345)).toBe('12.3k');
+    expect(formatTokens(32_000)).toBe('32k');
+    expect(formatTokens(128_000)).toBe('128k');
+    expect(formatTokens(1_500_000)).toBe('1.5M');
+  });
+
+  it('describes context use with a percentage, capped at 100', () => {
+    expect(describeContext({ used: 8_000, limit: 32_000, trimmed: false })).toBe('8k / 32k tokens (25%)');
+    expect(contextPercent({ used: 40_000, limit: 32_000, trimmed: true })).toBe(100);
+  });
+
+  it('shows only the count when the context size is unknown', () => {
+    expect(describeContext({ used: 1_200, limit: 0, trimmed: false })).toBe('1.2k tokens');
+    expect(contextPercent({ used: 1_200, limit: 0, trimmed: false })).toBe(0);
+  });
+
+  it('describes a model with its context size and today\'s use, with the budget when it has one', () => {
+    const local: ModelView = {
+      id: 'spark', provider: 'ollama', model: 'spark', enabled: true, supportsToolCalling: true,
+      contextTokens: 32_000, configured: true, usedToday: 1_200, dailyTokenBudget: null,
+    };
+    expect(describeModelUsage(local)).toBe('Context 32k · 1.2k used today');
+    expect(describeModelUsage({ ...local, dailyTokenBudget: 500_000, usedToday: 25_000 })).toBe('Context 32k · 25k / 500k today');
+  });
+
+  it('treats only queued and running tasks as active', () => {
+    const task = { status: 'Running' } as TaskView;
+    expect(isActive(task)).toBe(true);
+    expect(isActive({ ...task, status: 'Queued' })).toBe(true);
+    expect(isActive({ ...task, status: 'Done' })).toBe(false);
+    expect(isActive({ ...task, status: 'WaitingApproval' })).toBe(false);
   });
 });
