@@ -253,6 +253,8 @@ public sealed class AgentLoopTests
         Assert.True(tools.RanOnHost);
         Assert.False(RunLocation.IsHost);
         Assert.Contains("Real-machine mode is on", model.Seen[0][0].Content, StringComparison.Ordinal);
+        // A folder such as "mayhembot_[unknowncheats.me]_" is missing to Test-Path -Path but found with -LiteralPath.
+        Assert.Contains("-LiteralPath", model.Seen[0][0].Content, StringComparison.Ordinal);
     }
 
     [Fact]

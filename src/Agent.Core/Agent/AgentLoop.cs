@@ -72,7 +72,10 @@ public sealed class AgentLoop(
 
     private const string RealMachinePrompt =
         " Real-machine mode is on: shell_run and workspace_run run in Windows PowerShell on the person's own computer, "
-        + "in the workspace folder, with network access. Use PowerShell commands, and be careful with anything you cannot undo.";
+        + "in the workspace folder, with network access. Use PowerShell commands, and be careful with anything you cannot undo. "
+        + "PowerShell reads [ and ] in a path as a wildcard, so a path that contains them is reported missing even when it "
+        + "exists. Always pass paths with -LiteralPath, for example Test-Path -LiteralPath, Get-ChildItem -LiteralPath, "
+        + "Get-Content -LiteralPath, and Get-FileHash -LiteralPath.";
 
     /// <summary>
     /// Runs the loop for one request. With <paramref name="autoApprove"/>, calls that change data run without being held
