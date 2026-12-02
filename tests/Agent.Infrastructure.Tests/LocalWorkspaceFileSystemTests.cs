@@ -35,18 +35,55 @@ public sealed class LocalWorkspaceFileSystemTests : IDisposable
     }
 
     [Fact]
-    public async Task DeleteRemovesATextFileButNotABinaryOne()
+    public async Task FR35DeleteRemovesAnyFileTypeInTheWorkspace()
     {
-        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(Path.Combine(root, "cache"));
         File.WriteAllText(Path.Combine(root, "old.md"), "# old");
         File.WriteAllBytes(Path.Combine(root, "picture.png"), [0x89, 0x50]);
+        File.WriteAllText(Path.Combine(root, "cache", "z.tmp"), "junk");
         var fileSystem = new LocalWorkspaceFileSystem(root);
 
         await fileSystem.DeleteTextAsync("old.md", CancellationToken.None);
+        await fileSystem.DeleteTextAsync("picture.png", CancellationToken.None);
+        await fileSystem.DeleteTextAsync("cache/z.tmp", CancellationToken.None);
 
         Assert.False(File.Exists(Path.Combine(root, "old.md")));
-        await Assert.ThrowsAnyAsync<Exception>(() => fileSystem.DeleteTextAsync("picture.png", CancellationToken.None));
-        Assert.True(File.Exists(Path.Combine(root, "picture.png")));
+        Assert.False(File.Exists(Path.Combine(root, "picture.png")));
+        Assert.False(File.Exists(Path.Combine(root, "cache", "z.tmp")));
+    }
+
+    [Theory]
+    [InlineData(".git/config")]
+    [InlineData(".git")]
+    [InlineData("bin/Debug/app.dll")]
+    [InlineData("src/obj/project.assets.json")]
+    [InlineData("web/node_modules/pkg/index.js")]
+    public async Task FR35DeleteAndMoveRefuseTheProtectedFolders(string path)
+    {
+        var fullPath = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        File.WriteAllText(fullPath, "keep");
+        var fileSystem = new LocalWorkspaceFileSystem(root);
+
+        var deleteError = await Assert.ThrowsAsync<ArgumentException>(() => fileSystem.DeleteTextAsync(path, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => fileSystem.MoveTextAsync(path, "moved.txt", CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => fileSystem.MoveTextAsync("moved.txt", path, CancellationToken.None));
+
+        Assert.True(File.Exists(fullPath));
+        Assert.Contains("cannot be deleted or moved", deleteError.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR35MoveRenamesAnyFileType()
+    {
+        Directory.CreateDirectory(root);
+        File.WriteAllBytes(Path.Combine(root, "logo.png"), [0x89, 0x50]);
+        var fileSystem = new LocalWorkspaceFileSystem(root);
+
+        await fileSystem.MoveTextAsync("logo.png", "images/logo.png", CancellationToken.None);
+
+        Assert.Equal([0x89, 0x50], File.ReadAllBytes(Path.Combine(root, "images", "logo.png")));
+        Assert.False(File.Exists(Path.Combine(root, "logo.png")));
     }
 
     [Fact]

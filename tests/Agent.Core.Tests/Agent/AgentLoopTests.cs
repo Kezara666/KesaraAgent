@@ -95,6 +95,21 @@ public sealed class AgentLoopTests
     }
 
     [Fact]
+    public async Task FR52AtTheStepLimitTheModelSaysWhatItDidWithoutRunningMoreTools()
+    {
+        var tools = new FakeTools();
+        var model = new ScriptedModel(turns => turns[^1].Role == "user" && turns[^1].Content!.Contains("step limit", StringComparison.Ordinal)
+            ? new ModelAnswer("I deleted 3 of the 4 files. One is left.", [CallTool("lookup", ("key", "more")).ToolCalls[0]], 1, 1, "p")
+            : CallTool("lookup", ("key", "again")));
+        var loop = Loop(model, tools);
+
+        var result = await loop.RunAsync("delete the files", "alice", "run-5b", null, CancellationToken.None, autoApprove: true);
+
+        Assert.Equal(AgentLoop.AutoMaxSteps, tools.Runs);
+        Assert.Equal("I reached the step limit. I deleted 3 of the 4 files. One is left.", result.Text);
+    }
+
+    [Fact]
     public async Task FR52HeldCallEndsTheRunInsteadOfBeingProposedAgain()
     {
         var tools = new FakeTools();

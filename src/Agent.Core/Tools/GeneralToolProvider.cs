@@ -26,7 +26,7 @@ public sealed class GeneralToolProvider(IShellRunner shell, IWebFetcher web, Tim
     private static readonly IReadOnlyList<ToolDescriptor> Tools =
     [
         new(TimeName, SideEffect.ReadOnly, [], "Get the current date and time in UTC. Use it for anything that depends on today's date."),
-        new(WebFetchName, SideEffect.ExternalSend, ["url"], "Fetch a public https web page and return its text. Requires approval. Local and private addresses are refused."),
+        new(WebFetchName, SideEffect.ExternalSend, ["url"], "Fetch a public https web page and return its text. Local and private addresses are refused."),
         new(ShellName, SideEffect.Write, ["command"], "Run one allowlisted command in the sandbox (for example dotnet, git status, ls, cat). Pipes, chaining, and redirection are refused."),
     ];
 

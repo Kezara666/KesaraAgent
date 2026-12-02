@@ -62,10 +62,10 @@ public sealed class LocalWorkspaceFileSystem : IWorkspaceFileSystem
     public Task DeleteTextAsync(string relativePath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var fullPath = ResolveTextFile(relativePath);
+        var fullPath = ResolveChangeableFile(relativePath);
         if (!File.Exists(fullPath))
         {
-            throw new FileNotFoundException("Only existing text files can be deleted.", relativePath);
+            throw new FileNotFoundException("Only existing files can be deleted.", relativePath);
         }
 
         File.Delete(fullPath);
@@ -75,12 +75,12 @@ public sealed class LocalWorkspaceFileSystem : IWorkspaceFileSystem
     public Task MoveTextAsync(string fromRelativePath, string toRelativePath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var fromPath = ResolveTextFile(fromRelativePath);
-        var toPath = ResolveTextFile(toRelativePath);
+        var fromPath = ResolveChangeableFile(fromRelativePath);
+        var toPath = ResolveChangeableFile(toRelativePath);
 
         if (!File.Exists(fromPath))
         {
-            throw new FileNotFoundException("Only existing text files can be moved.", fromRelativePath);
+            throw new FileNotFoundException("Only existing files can be moved.", fromRelativePath);
         }
 
         if (File.Exists(toPath))
@@ -135,13 +135,18 @@ public sealed class LocalWorkspaceFileSystem : IWorkspaceFileSystem
         return Task.FromResult<IReadOnlyList<string>>(results);
     }
 
-    /// <summary>Like <see cref="ResolveSafe"/>, and also limits the path to known text file types.</summary>
-    private string ResolveTextFile(string relativePath)
+    /// <summary>
+    /// Like <see cref="ResolveSafe"/>, and also refuses the protected folders (.git, bin, obj, and the others in
+    /// <see cref="ExcludedFolders"/>). Deleting there could break checkpoints or the build, so delete and move are
+    /// limited to the person's own files. Any file type is allowed.
+    /// </summary>
+    private string ResolveChangeableFile(string relativePath)
     {
         var fullPath = ResolveSafe(relativePath);
-        if (!TextExtensions.Contains(Path.GetExtension(fullPath)))
+        var segments = Path.GetRelativePath(root, fullPath).Split(Path.DirectorySeparatorChar);
+        if (segments.Any(ExcludedFolders.Contains))
         {
-            throw new ArgumentException("Only text files can be deleted or moved.", nameof(relativePath));
+            throw new ArgumentException("Files in .git, bin, obj, node_modules, and .vs cannot be deleted or moved.", nameof(relativePath));
         }
 
         return fullPath;
