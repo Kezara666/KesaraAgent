@@ -29,7 +29,7 @@ public sealed class WorkspaceToolProvider(WorkspaceService workspace) : IToolPro
         new(EditName, SideEffect.Write, ["path", "search", "replace"], "Replace one exact, unique piece of text in a workspace file."),
         new(CreateName, SideEffect.Write, ["path", "content"], "Create a new text file in the workspace. Never overwrites a file."),
         new(DeleteName, SideEffect.Write, ["path"], "Delete an existing file of any type in the workspace. A checkpoint is taken first."),
-        new(MoveName, SideEffect.Write, ["from", "to"], "Move or rename a file of any type in the workspace. Never overwrites the destination. A checkpoint is taken first."),
+        new(MoveName, SideEffect.Write, ["from", "to"], "Move or rename a file of any type in the workspace. If to is a folder (for example docs/), the file goes into it with the same name. Never overwrites the destination. A checkpoint is taken first."),
     ];
 
     public ToolDescriptor? Find(string name) => Tools.FirstOrDefault(tool => tool.Name == name);

@@ -73,6 +73,33 @@ public sealed class LocalWorkspaceFileSystemTests : IDisposable
         Assert.Contains("cannot be deleted or moved", deleteError.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("docs")]
+    [InlineData("docs/")]
+    public async Task FR35MovingOntoAFolderPutsTheFileInsideIt(string destination)
+    {
+        Directory.CreateDirectory(Path.Combine(root, "docs"));
+        File.WriteAllText(Path.Combine(root, "a.md"), "alpha");
+        var fileSystem = new LocalWorkspaceFileSystem(root);
+
+        await fileSystem.MoveTextAsync("a.md", destination, CancellationToken.None);
+
+        Assert.Equal("alpha", File.ReadAllText(Path.Combine(root, "docs", "a.md")));
+        Assert.False(File.Exists(Path.Combine(root, "a.md")));
+    }
+
+    [Fact]
+    public async Task FR35MovingIntoANewFolderWithATrailingSlashCreatesIt()
+    {
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "b.md"), "beta");
+        var fileSystem = new LocalWorkspaceFileSystem(root);
+
+        await fileSystem.MoveTextAsync("b.md", "notes/", CancellationToken.None);
+
+        Assert.Equal("beta", File.ReadAllText(Path.Combine(root, "notes", "b.md")));
+    }
+
     [Fact]
     public async Task FR35MoveRenamesAnyFileType()
     {

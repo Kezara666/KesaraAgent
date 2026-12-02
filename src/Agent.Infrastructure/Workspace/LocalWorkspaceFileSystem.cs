@@ -83,6 +83,12 @@ public sealed class LocalWorkspaceFileSystem : IWorkspaceFileSystem
             throw new FileNotFoundException("Only existing files can be moved.", fromRelativePath);
         }
 
+        // Like mv: a destination that is a folder, or ends with a slash, means "into this folder, same name".
+        if (toRelativePath.EndsWith('/') || Directory.Exists(toPath))
+        {
+            toPath = Path.Combine(toPath, Path.GetFileName(fromPath));
+        }
+
         if (File.Exists(toPath))
         {
             throw new IOException("The destination already exists.");
