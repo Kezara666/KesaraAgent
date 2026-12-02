@@ -16,27 +16,62 @@ foreach ($line in Get-Content $envFile) {
     [Environment]::SetEnvironmentVariable($key.Trim(), $value.Trim(), "Process")
 }
 
-# Providers are enabled only when their key is set in .env. Each one gets its own model profile, in this order:
-# NVIDIA NIM first (NIM_API_KEY and NIM_MODEL), then OpenRouter (OPENROUTER_API_KEY and AGENT_MODEL).
+# Providers are enabled only when their settings are in .env. Each one gets its own model profile, in this order:
+# NVIDIA NIM first (NIM_API_KEY and NIM_MODEL), then OpenRouter (OPENROUTER_API_KEY and AGENT_MODEL),
+# then Ollama (OLLAMA_BASE_URL and OLLAMA_MODEL). Ollama needs no key. Its URL can be local or a tunnel address.
 $providers = @(
     @{ Id = "nim"; BaseUrl = "https://integrate.api.nvidia.com/v1"; KeyVariable = "NIM_API_KEY"; ModelVariable = "NIM_MODEL" },
-    @{ Id = "openrouter"; BaseUrl = "https://openrouter.ai/api/v1"; KeyVariable = "OPENROUTER_API_KEY"; ModelVariable = "AGENT_MODEL" }
+    @{ Id = "openrouter"; BaseUrl = "https://openrouter.ai/api/v1"; KeyVariable = "OPENROUTER_API_KEY"; ModelVariable = "AGENT_MODEL" },
+    # Google Gemini through its OpenAI-compatible endpoint (GEMINI_API_KEY and GEMINI_MODEL).
+    @{ Id = "gemini"; BaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai"; KeyVariable = "GEMINI_API_KEY"; ModelVariable = "GEMINI_MODEL" },
+    # Local models can think for minutes before they answer, so Ollama waits 300 seconds per call unless OLLAMA_TIMEOUT_SECONDS says otherwise.
+    # Their thinking also counts toward the answer length, so Ollama gets 8192 output tokens unless OLLAMA_MAX_OUTPUT_TOKENS says otherwise.
+    @{ Id = "ollama"; BaseUrlVariable = "OLLAMA_BASE_URL"; KeyVariable = ""; ModelVariable = "OLLAMA_MODEL"; OptionalModel = $true; TimeoutVariable = "OLLAMA_TIMEOUT_SECONDS"; DefaultTimeout = "300"; MaxTokensVariable = "OLLAMA_MAX_OUTPUT_TOKENS"; DefaultMaxTokens = "8192" },
+    # A ZeroGPU Space (ollama-tester/zerogpu-space). HF_TOKEN is needed only when the Space is private.
+    @{ Id = "zerogpu"; BaseUrlVariable = "ZEROGPU_SPACE_URL"; KeyVariable = "HF_TOKEN"; KeyOptional = $true; ModelVariable = "ZEROGPU_MODEL"; Kind = "gradio" }
 )
 
 $index = 0
 foreach ($provider in $providers) {
-    $key = [Environment]::GetEnvironmentVariable($provider.KeyVariable, "Process")
     $model = [Environment]::GetEnvironmentVariable($provider.ModelVariable, "Process")
-    if ([string]::IsNullOrWhiteSpace($key) -or [string]::IsNullOrWhiteSpace($model)) { continue }
+    # Ollama needs no model name here. Its server lists the models it has, and the picker shows them all.
+    if ([string]::IsNullOrWhiteSpace($model) -and -not $provider.OptionalModel) { continue }
+
+    $baseUrl = if ($provider.BaseUrlVariable) { [Environment]::GetEnvironmentVariable($provider.BaseUrlVariable, "Process") } else { $provider.BaseUrl }
+    if ([string]::IsNullOrWhiteSpace($baseUrl)) { continue }
+    # Ollama serves its OpenAI-compatible API under /v1. Add it when the URL does not already end with it.
+    $baseUrl = $baseUrl.TrimEnd('/')
+    $kind = if ($provider.Kind) { $provider.Kind } else { "openai" }
+    if ($kind -eq "openai" -and -not $baseUrl.EndsWith("/v1")) { $baseUrl = "$baseUrl/v1" }
+
+    if ($provider.KeyVariable -and -not $provider.KeyOptional) {
+        $key = [Environment]::GetEnvironmentVariable($provider.KeyVariable, "Process")
+        if ([string]::IsNullOrWhiteSpace($key)) { continue }
+    }
 
     [Environment]::SetEnvironmentVariable("Agent__Providers__${index}__Id", $provider.Id, "Process")
-    [Environment]::SetEnvironmentVariable("Agent__Providers__${index}__BaseUrl", $provider.BaseUrl, "Process")
+    [Environment]::SetEnvironmentVariable("Agent__Providers__${index}__BaseUrl", $baseUrl, "Process")
     [Environment]::SetEnvironmentVariable("Agent__Providers__${index}__ApiKeyVariable", $provider.KeyVariable, "Process")
-    [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__Id", "$($provider.Id)-main", "Process")
-    [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__ProviderId", $provider.Id, "Process")
-    [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__Model", $model, "Process")
-    [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__SupportsToolCalling", $(if ($env:SUPPORTS_TOOLS) { $env:SUPPORTS_TOOLS } else { "true" }), "Process")
-    [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__ContextTokens", "8000", "Process")
+    [Environment]::SetEnvironmentVariable("Agent__Providers__${index}__Kind", $kind, "Process")
+    if ($provider.TimeoutVariable) {
+        $timeout = [Environment]::GetEnvironmentVariable($provider.TimeoutVariable, "Process")
+        if ([string]::IsNullOrWhiteSpace($timeout)) { $timeout = $provider.DefaultTimeout }
+        [Environment]::SetEnvironmentVariable("Agent__Providers__${index}__TimeoutSeconds", $timeout, "Process")
+    }
+    if ($provider.MaxTokensVariable) {
+        $maxTokens = [Environment]::GetEnvironmentVariable($provider.MaxTokensVariable, "Process")
+        if ([string]::IsNullOrWhiteSpace($maxTokens)) { $maxTokens = $provider.DefaultMaxTokens }
+        [Environment]::SetEnvironmentVariable("Agent__Providers__${index}__MaxOutputTokens", $maxTokens, "Process")
+    }
+    # A profile is the default model for a provider. Providers without one still offer their models in the picker.
+    # Ollama is listed last, so the profile indexes stay aligned with the provider indexes.
+    if (-not [string]::IsNullOrWhiteSpace($model)) {
+        [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__Id", "$($provider.Id)-main", "Process")
+        [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__ProviderId", $provider.Id, "Process")
+        [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__Model", $model, "Process")
+        [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__SupportsToolCalling", $(if ($env:SUPPORTS_TOOLS) { $env:SUPPORTS_TOOLS } else { "true" }), "Process")
+        [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__ContextTokens", "8000", "Process")
+    }
     $index++
 }
 
@@ -47,6 +82,9 @@ if ($index -eq 0) {
 $env:Agent__WorkspaceRoot = if ($env:AGENT_WORKSPACE) { $env:AGENT_WORKSPACE } else { Join-Path $root "workspace" }
 $env:Agent__Sandbox__BashImage = if ($env:AGENT_SANDBOX_IMAGE) { $env:AGENT_SANDBOX_IMAGE } else { "node:22-alpine" }
 $env:Agent__ApiTokenSha256 = [Environment]::GetEnvironmentVariable("API_TOKEN_HASH", "Process")
+# Username and password login for the web app. AGENT_PASSWORD_HASH comes from scripts/dev/make-password-hash.py.
+$env:Agent__Login__Username = [Environment]::GetEnvironmentVariable("AGENT_USERNAME", "Process")
+$env:Agent__Login__PasswordHash = [Environment]::GetEnvironmentVariable("AGENT_PASSWORD_HASH", "Process")
 $env:ASPNETCORE_URLS = "http://127.0.0.1:5055"
 
 Set-Location $root

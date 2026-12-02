@@ -1,9 +1,27 @@
-/* Design tokens. Light is the default. Dark follows the system setting unless data-theme says otherwise. */
+/* Design tokens. Dark is the default, as in the chat style this UI follows. Light is available with data-theme="light". */
 :root {
-  color-scheme: light dark;
-  --bg: #f7f6f3;
-  --sidebar: #efede8;
+  color-scheme: dark;
+  --bg: #262624;
+  --sidebar: #1b1b1a;
+  --panel: #30302e;
+  --user-bubble: #3a3935;
+  --text: #ececea;
+  --muted: #9c9a92;
+  --accent: #d97757;
+  --accent-soft: rgba(217, 119, 87, 0.16);
+  --danger: #ff8a80;
+  --border: #3b3a36;
+  --hover: rgba(255, 255, 255, 0.06);
+  --radius: 12px;
+  --font: 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #faf9f6;
+  --sidebar: #f2f0eb;
   --panel: #ffffff;
+  --user-bubble: #efede7;
   --text: #1f1e1b;
   --muted: #6f6b63;
   --accent: #c15f3c;
@@ -11,35 +29,20 @@
   --danger: #b3261e;
   --border: #e3e0d8;
   --hover: rgba(31, 30, 27, 0.06);
-  --radius: 12px;
-  --font: 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --bg: #262624;
-    --sidebar: #1f1e1c;
-    --panel: #30302e;
-    --text: #ececea;
-    --muted: #a3a09a;
-    --accent: #e08a6a;
-    --accent-soft: rgba(224, 138, 106, 0.16);
-    --danger: #ff8a80;
-    --border: #3d3c39;
-    --hover: rgba(255, 255, 255, 0.06);
-  }
 }
 
 :root[data-theme='dark'] {
+  color-scheme: dark;
   --bg: #262624;
-  --sidebar: #1f1e1c;
+  --sidebar: #1b1b1a;
   --panel: #30302e;
+  --user-bubble: #3a3935;
   --text: #ececea;
-  --muted: #a3a09a;
-  --accent: #e08a6a;
-  --accent-soft: rgba(224, 138, 106, 0.16);
+  --muted: #9c9a92;
+  --accent: #d97757;
+  --accent-soft: rgba(217, 119, 87, 0.16);
   --danger: #ff8a80;
-  --border: #3d3c39;
+  --border: #3b3a36;
   --hover: rgba(255, 255, 255, 0.06);
 }
 
@@ -310,26 +313,111 @@ code {
   background: var(--panel);
 }
 
+/* What a held agent call would write or run, so the person reads it before approving. */
+.held-call {
+  margin: 8px 0 12px;
+}
+
+.held-call dt {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.held-call dd {
+  margin: 2px 0 0;
+}
+
+.held-call pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+/* Desktop: the navigation and the page each fill the window, so the navigation never scrolls away. */
+@media (min-width: 721px) {
+  .app-shell {
+    height: 100vh;
+  }
+  .sidebar {
+    overflow-y: auto;
+  }
+  main {
+    height: 100vh;
+    overflow-y: auto;
+  }
+  main:has(.chat-shell) {
+    padding: 0;
+    overflow: hidden;
+  }
+}
+
+.mobile-topbar {
+  display: none;
+}
+
+.scrim {
+  display: none;
+}
+
+/* Phones: the navigation slides in from the left, and a top bar opens it. */
 @media (max-width: 720px) {
   .app-shell {
     grid-template-columns: 1fr;
+    height: 100dvh;
+  }
+  .mobile-topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 52px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--sidebar);
+  }
+  .brand-small {
+    font-weight: 600;
   }
   .sidebar {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    padding: 10px;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(280px, 82vw);
+    z-index: 40;
+    border-right: 1px solid var(--border);
+    transform: translateX(-105%);
+    transition: transform 0.2s ease;
   }
-  .sidebar nav {
-    flex-direction: row;
-    flex-wrap: wrap;
+  .sidebar.open {
+    transform: none;
   }
-  .sidebar .signout {
-    margin-top: 0;
+  .scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    background: rgba(0, 0, 0, 0.45);
   }
   main {
-    padding: 12px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    overflow-y: auto;
+  }
+  /* The chat page has its own header, so the top bar is hidden there. */
+  main:has(.chat-shell) {
+    padding: 0;
+    overflow: hidden;
+  }
+  main:has(.chat-shell) .mobile-topbar {
+    display: none;
   }
 }

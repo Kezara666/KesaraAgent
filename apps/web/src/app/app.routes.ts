@@ -7,6 +7,7 @@ import { AuditComponent } from './pages/audit/audit';
 import { SchedulesComponent } from './pages/schedules/schedules';
 import { WorkspaceComponent } from './pages/workspace/workspace';
 import { ToolsComponent } from './pages/tools/tools';
+import { LiveComponent } from './pages/live/live';
 
 export const routes: Routes = [
   { path: 'login', component: LoginComponent },
@@ -16,6 +17,7 @@ export const routes: Routes = [
   { path: 'workspace', component: WorkspaceComponent, canActivate: [authGuard] },
   { path: 'tools', component: ToolsComponent, canActivate: [authGuard] },
   { path: 'audit', component: AuditComponent, canActivate: [authGuard] },
+  { path: 'live', component: LiveComponent, canActivate: [authGuard] },
   { path: '', pathMatch: 'full', redirectTo: 'tasks' },
   { path: '**', redirectTo: 'tasks' },
 ];

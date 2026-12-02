@@ -1,10 +1,18 @@
 namespace Agent.Core.Llm;
 
 /// <summary>
-/// A tool the model may ask for. The description and the required inputs are shown to the model. The agent checks
-/// every call against the registry before anything runs.
+/// A tool the model may ask for. The description and the inputs are shown to the model; optional inputs may be left
+/// out. The agent checks every call against the registry before anything runs.
 /// </summary>
-public sealed record ModelTool(string Name, string Description, IReadOnlyList<string> RequiredInputs);
+public sealed record ModelTool(
+    string Name,
+    string Description,
+    IReadOnlyList<string> RequiredInputs,
+    IReadOnlyList<string>? OptionalInputs = null)
+{
+    /// <summary>Every input the model can send: the required ones first, then the optional ones.</summary>
+    public IReadOnlyList<string> AllInputs => [.. RequiredInputs, .. OptionalInputs ?? []];
+}
 
 /// <summary>A tool call the model asked for. Arguments are strings, because the agent maps them to tool inputs.</summary>
 public sealed record ModelToolCall(string Id, string Name, IReadOnlyDictionary<string, string> Arguments);

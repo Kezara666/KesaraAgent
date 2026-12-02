@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Agent.Api.Auth;
 using Agent.Core.Tasks;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -36,6 +37,7 @@ public static class TaskEndpoints
     private static async Task<IResult> SubmitAsync(
         SubmitTaskRequest request,
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
+        ClaimsPrincipal user,
         TaskService service,
         CancellationToken cancellationToken)
     {
@@ -47,9 +49,33 @@ public static class TaskEndpoints
                 statusCode: StatusCodes.Status400BadRequest);
         }
 
+        // Auto mode approves every change in advance, so only someone who could approve each change may turn it on.
+        if (request.AutoApprove && !user.HasClaim(ApiTokenAuthenticationHandler.ScopeClaimType, ApiScopes.Admin))
+        {
+            return Results.Problem(
+                title: "Auto mode not allowed",
+                detail: "Auto mode needs the admin scope, because it approves changes without asking.",
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        // Real-machine mode runs commands on this computer outside the sandbox, so it is for the owner only.
+        if (request.RealMachine && !user.HasClaim(ApiTokenAuthenticationHandler.ScopeClaimType, ApiScopes.Admin))
+        {
+            return Results.Problem(
+                title: "Real-machine mode not allowed",
+                detail: "Real-machine mode needs the admin scope, because commands run on this computer outside the sandbox.",
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
         try
         {
-            var result = await service.SubmitAsync(request.Prompt ?? string.Empty, idempotencyKey, cancellationToken, request.ConversationId)
+            var result = await service.SubmitAsync(
+                    request.Prompt ?? string.Empty,
+                    idempotencyKey,
+                    cancellationToken,
+                    request.ConversationId,
+                    request.AutoApprove,
+                    request.RealMachine)
                 .ConfigureAwait(false);
             var body = TaskResponse.From(result.Task);
 
@@ -96,7 +122,9 @@ public static class TaskEndpoints
 /// <summary>Request body for task submission.</summary>
 /// <param name="Prompt">The request to run. Required, up to 4000 characters.</param>
 /// <param name="ConversationId">Optional. Tasks with the same id share context. Omit for a standalone task.</param>
-public sealed record SubmitTaskRequest(string? Prompt, Guid? ConversationId = null);
+/// <param name="AutoApprove">Optional. True runs changes to files, scripts, and web fetches without asking. Needs the admin scope.</param>
+/// <param name="RealMachine">Optional. True runs commands and scripts on this computer instead of the sandbox. Needs the admin scope.</param>
+public sealed record SubmitTaskRequest(string? Prompt, Guid? ConversationId = null, bool AutoApprove = false, bool RealMachine = false);
 
 /// <summary>Public view of a task. Mirrors the Core record without exposing internal types.</summary>
 public sealed record TaskResponse(
@@ -107,7 +135,11 @@ public sealed record TaskResponse(
     string? Error,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    Guid? ConversationId = null)
+    Guid? ConversationId = null,
+    string? Model = null,
+    string? ModelRequested = null,
+    bool AutoApprove = false,
+    bool RealMachine = false)
 {
     public static TaskResponse From(AgentTask task) => new(
         task.Id,
@@ -117,5 +149,9 @@ public sealed record TaskResponse(
         task.Error,
         task.CreatedAt,
         task.UpdatedAt,
-        task.ConversationId);
+        task.ConversationId,
+        task.Model,
+        task.ModelRequested,
+        task.AutoApprove,
+        task.RealMachine);
 }

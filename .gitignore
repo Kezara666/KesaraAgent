@@ -38,3 +38,7 @@ apps/web/playwright-report/
 
 # Default agent workspace folder (local files, not project code)
 /workspace/
+
+# Runtime model picker choice (written by the API)
+/data/
+src/Agent.Api/data/

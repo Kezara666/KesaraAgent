@@ -5,7 +5,7 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { AuthStore } from './auth';
 import { authInterceptor } from './auth.interceptor';
 import { AgentApi, describeError } from './api';
-import { detectSpeech, createRecognizer, speak } from './speech';
+import { cancelSpeech, createRecognizer, detectSpeech, speak, speakAndWait } from './speech';
 
 describe('AuthStore', () => {
   beforeEach(() => {
@@ -104,6 +104,30 @@ describe('AgentApi', () => {
     request.flush({});
   });
 
+  it('sends auto mode only when it is on (FR-1.7)', () => {
+    api.submitTask('fix the tests', 'key-2', 'chat-1', true).subscribe();
+    api.submitTask('just a question', 'key-3', 'chat-1').subscribe();
+
+    const [auto, normal] = controller.match('/api/v1/tasks');
+    expect(auto.request.body).toEqual({ prompt: 'fix the tests', conversationId: 'chat-1', autoApprove: true });
+    expect(normal.request.body).toEqual({ prompt: 'just a question', conversationId: 'chat-1' });
+    auto.flush({});
+    normal.flush({});
+  });
+
+  it('sends real-machine mode only when it is on (FR-1.7)', () => {
+    api.submitTask('run the build', 'key-4', 'chat-1', true, true).subscribe();
+
+    const request = controller.expectOne('/api/v1/tasks');
+    expect(request.request.body).toEqual({
+      prompt: 'run the build',
+      conversationId: 'chat-1',
+      autoApprove: true,
+      realMachine: true,
+    });
+    request.flush({});
+  });
+
   it('approves and rejects through the approval endpoints (FR-9.7)', () => {
     api.approve('a1').subscribe();
     api.reject('a2').subscribe();
@@ -177,5 +201,39 @@ describe('speech', () => {
 
     expect(speak('done', scope)).toBe(true);
     expect(synth.speak).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves voice-mode speech when the utterance ends', async () => {
+    const utterances: Array<{ onend: (() => void) | null; onerror: (() => void) | null }> = [];
+    const scope = {
+      speechSynthesis: {
+        speak: vi.fn((utterance: (typeof utterances)[number]) => {
+          utterances.push(utterance);
+        }),
+        cancel: vi.fn(),
+      },
+      SpeechSynthesisUtterance: class {
+        onend: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(public text: string) {}
+      },
+    };
+
+    const finished = speakAndWait('hello', scope);
+    utterances[0].onend?.();
+
+    expect(await finished).toBe(true);
+  });
+
+  it('reports voice-mode speech as unavailable without the browser API', async () => {
+    expect(await speakAndWait('hello', {})).toBe(false);
+  });
+
+  it('cancels speech in progress', () => {
+    const synth = { speak: vi.fn(), cancel: vi.fn() };
+
+    cancelSpeech({ speechSynthesis: synth });
+
+    expect(synth.cancel).toHaveBeenCalledTimes(1);
   });
 });

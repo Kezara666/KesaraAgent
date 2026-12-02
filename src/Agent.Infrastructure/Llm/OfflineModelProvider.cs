@@ -14,7 +14,9 @@ public sealed class OfflineModelProvider : IModelProvider
 
     public Task<ProviderReply> CompleteAsync(string model, string prompt, CancellationToken cancellationToken)
     {
-        var text = $"[offline] No hosted model answered. Received a {prompt.Length}-character request.";
+        ArgumentNullException.ThrowIfNull(prompt);
+        var text = "[offline] No model could answer. Each one is unreachable, failed, or has used its daily token budget. "
+            + "Check that the model server is running, or pick another model, and try again.";
         return Task.FromResult(new ProviderReply(text, InputTokens: 0, OutputTokens: 0));
     }
 }

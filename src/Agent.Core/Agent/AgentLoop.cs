@@ -4,6 +4,7 @@ using Agent.Core.Audit;
 using Agent.Core.Governance;
 using Agent.Core.Llm;
 using Agent.Core.Ports;
+using Agent.Core.Shell;
 using Agent.Core.Tasks;
 using Agent.Core.ToolForge;
 using Agent.Core.Workflows;
@@ -11,12 +12,19 @@ using Agent.Core.Workflows;
 namespace Agent.Core.Agent;
 
 /// <summary>The outcome of one agent run: the final answer, how many model steps ran, and any approvals still waiting.</summary>
-public sealed record AgentRunResult(string Text, int Steps, IReadOnlyList<Guid> PendingApprovals);
+/// ModelUsed is the profile that wrote the final answer. ModelRequested is the picked model for this run, or null for automatic.
+public sealed record AgentRunResult(
+    string Text,
+    int Steps,
+    IReadOnlyList<Guid> PendingApprovals,
+    string? ModelUsed = null,
+    string? ModelRequested = null);
 
 /// <summary>
 /// The agent loop. The model proposes tool calls, the agent checks each one against the registry, runs read-only tools,
 /// and holds anything that changes data or leaves the machine for a person. Results go back to the model until it
-/// answers in text, or until the step limit stops the run.
+/// answers in text, or until the step limit stops the run. In auto mode the person has approved in advance, so calls
+/// that change data run at once, each one recorded in the audit log, and the run gets more steps.
 /// </summary>
 public sealed class AgentLoop(
     ILlmClient llm,
@@ -28,9 +36,17 @@ public sealed class AgentLoop(
     TimeProvider clock)
 {
     public const int MaxSteps = 6;
+    public const int AutoMaxSteps = 20;
     public const string ApprovalKind = "agent.tool";
+    public const string AutoApprovedAction = "agent.tool.auto-approved";
 
     private const int MaxToolOutputCharacters = 8000;
+
+    private const string HeldSummaryPrompt =
+        "Your proposed change is waiting for a person to approve it, so do not propose it again. "
+        + "In a few sentences, say what you proposed and what you will do once it is approved.";
+
+    private const string HeldFallbackText = "I proposed a change. It runs only after you approve it.";
     private static readonly TimeSpan ApprovalLifetime = TimeSpan.FromHours(24);
 
     private const string SystemPrompt =
@@ -38,6 +54,22 @@ public sealed class AgentLoop(
         + "Before you say a file does not exist, call workspace_list. To run a script, use workspace_run on a file that is in the workspace. "
         + "Do not invent file contents. A change to a file, a new file, or a script run is only proposed, and it runs after a person approves it. Say so when that applies.";
 
+    private const string AutoSystemPrompt =
+        "You are a careful assistant with tools. Use a tool when it helps. Read or search files before you describe them. "
+        + "Before you say a file does not exist, call workspace_list. To run a script, use workspace_run on a file that is in the workspace. "
+        + "Do not invent file contents. Auto mode is on: changes to files, script runs, and web fetches run at once, without asking. "
+        + "After a change, check the result, for example by running the tests, and fix what fails. Then say what you changed.";
+
+    private const string RealMachinePrompt =
+        " Real-machine mode is on: shell_run and workspace_run run in Windows PowerShell on the person's own computer, "
+        + "in the workspace folder, with network access. Use PowerShell commands, and be careful with anything you cannot undo.";
+
+    /// <summary>
+    /// Runs the loop for one request. With <paramref name="autoApprove"/>, calls that change data run without being held
+    /// and the step limit is <see cref="AutoMaxSteps"/>; otherwise they are held for a person and the limit is
+    /// <see cref="MaxSteps"/>. With <paramref name="realMachine"/>, commands run on the host computer instead of the
+    /// sandbox (<see cref="RunLocation"/>).
+    /// </summary>
     public async Task<AgentRunResult> RunAsync(
         string prompt,
         string actor,
@@ -45,41 +77,77 @@ public sealed class AgentLoop(
         string? traceId,
         CancellationToken cancellationToken,
         IReadOnlyList<ChatTurn>? history = null,
-        Guid? conversationId = null)
+        Guid? conversationId = null,
+        bool autoApprove = false,
+        bool realMachine = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
 
+        // Every tool listed and run below sees this location. It ends with this run and does not touch other tasks.
+        using var location = RunLocation.Use(realMachine);
+
         var tools = listing.List()
-            .Select(tool => new ModelTool(tool.Name, tool.Description, tool.RequiredInputs))
+            .Select(tool => new ModelTool(tool.Name, tool.Description, tool.RequiredInputs, tool.OptionalInputs))
             .ToList();
         var turns = new List<ChatTurn>
         {
-            new("system", SystemPrompt),
+            new("system", (autoApprove ? AutoSystemPrompt : SystemPrompt) + (realMachine ? RealMachinePrompt : string.Empty)),
         };
         turns.AddRange(history ?? []);
         turns.Add(new ChatTurn("user", prompt));
         var pending = new List<Guid>();
+        ModelAnswer? lastAnswer = null;
+        var stepLimit = autoApprove ? AutoMaxSteps : MaxSteps;
 
-        for (var step = 1; step <= MaxSteps; step++)
+        for (var step = 1; step <= stepLimit; step++)
         {
             var answer = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+            lastAnswer = answer;
             if (answer.ToolCalls.Count == 0)
             {
-                return new AgentRunResult(answer.Text ?? string.Empty, step, pending);
+                return new AgentRunResult(answer.Text ?? string.Empty, step, pending, answer.ProfileId, answer.RequestedProfileId);
             }
 
             turns.Add(new ChatTurn("assistant", answer.Text, answer.ToolCalls));
+            var heldBefore = pending.Count;
             foreach (var call in answer.ToolCalls)
             {
-                var result = await ExecuteAsync(call, actor, runId, traceId, pending, conversationId, cancellationToken).ConfigureAwait(false);
+                var result = await ExecuteAsync(call, actor, runId, traceId, pending, conversationId, autoApprove, realMachine, cancellationToken)
+                    .ConfigureAwait(false);
                 turns.Add(new ChatTurn("tool", result, ToolCallId: call.Id));
+            }
+
+            if (pending.Count > heldBefore)
+            {
+                // Something now waits for a person. Nothing more can happen until they decide, and a model that keeps
+                // calling tools here only proposes the same change again. Ask once for a text answer and stop.
+                return await SummarizeHeldAsync(turns, tools, step, pending, cancellationToken).ConfigureAwait(false);
             }
         }
 
         return new AgentRunResult(
             "I stopped after the step limit. Ask again with a narrower request.",
-            MaxSteps,
-            pending);
+            stepLimit,
+            pending,
+            lastAnswer?.ProfileId,
+            lastAnswer?.RequestedProfileId);
+    }
+
+    /// <summary>
+    /// One last model turn after a call was held. The tools stay in the request, because some providers refuse a
+    /// conversation with tool results but no tool definitions. Any tool call in this answer is ignored.
+    /// </summary>
+    private async Task<AgentRunResult> SummarizeHeldAsync(
+        List<ChatTurn> turns,
+        IReadOnlyList<ModelTool> tools,
+        int step,
+        IReadOnlyList<Guid> pending,
+        CancellationToken cancellationToken)
+    {
+        turns.Add(new ChatTurn("user", HeldSummaryPrompt));
+        var answer = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+        var text = string.IsNullOrWhiteSpace(answer.Text) ? HeldFallbackText : answer.Text;
+        return new AgentRunResult(text, step + 1, pending, answer.ProfileId, answer.RequestedProfileId);
     }
 
     private async Task<string> ExecuteAsync(
@@ -89,6 +157,8 @@ public sealed class AgentLoop(
         string? traceId,
         List<Guid> pending,
         Guid? conversationId,
+        bool autoApprove,
+        bool realMachine,
         CancellationToken cancellationToken)
     {
         var descriptor = catalog.Find(call.Name);
@@ -104,7 +174,8 @@ public sealed class AgentLoop(
             return $"Error: missing inputs for '{call.Name}': {string.Join(", ", missing)}.";
         }
 
-        if (descriptor.SideEffect != SideEffect.ReadOnly)
+        var changesData = descriptor.SideEffect != SideEffect.ReadOnly;
+        if (changesData && !autoApprove)
         {
             // Anything that changes data or leaves the machine waits for a person. The model is told so, and the
             // approval holds the exact call, so the approver sees what would run.
@@ -113,7 +184,7 @@ public sealed class AgentLoop(
                 Guid.CreateVersion7(),
                 ApprovalKind,
                 call.Name,
-                JsonSerializer.Serialize(new HeldCall(call.Name, call.Arguments, conversationId)),
+                JsonSerializer.Serialize(new HeldCall(call.Name, call.Arguments, conversationId, realMachine)),
                 ApprovalStatus.Pending,
                 now,
                 now.Add(ApprovalLifetime),
@@ -125,17 +196,19 @@ public sealed class AgentLoop(
             return $"The tool '{call.Name}' changes data, so it was not run. Approval request {request.Id} is waiting for a person.";
         }
 
+        // In auto mode a call that changes data is approved by the person's standing choice. The audit entry says so.
+        var action = changesData ? AutoApprovedAction : "agent.tool.call";
         try
         {
             var output = await invoker.InvokeAsync(call.Name, call.Arguments, $"{runId}:{call.Id}", cancellationToken).ConfigureAwait(false);
-            await AuditAsync(actor, "agent.tool.call", call.Name, "Executed", traceId, cancellationToken).ConfigureAwait(false);
+            await AuditAsync(actor, action, call.Name, "Executed", traceId, cancellationToken).ConfigureAwait(false);
             return output.Length <= MaxToolOutputCharacters ? output : output[..MaxToolOutputCharacters] + "\n[truncated]";
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // Record the exception type only. Messages can carry file contents or secrets.
-            await AuditAsync(actor, "agent.tool.call", call.Name, "Failed: " + exception.GetType().Name, traceId, cancellationToken).ConfigureAwait(false);
-            return $"Error: the tool failed ({exception.GetType().Name}).";
+            await AuditAsync(actor, action, call.Name, "Failed: " + exception.GetType().Name, traceId, cancellationToken).ConfigureAwait(false);
+            return ToolErrorText.For(exception);
         }
     }
 
@@ -144,7 +217,12 @@ public sealed class AgentLoop(
             new AuditEntry(Guid.CreateVersion7(), clock.GetUtcNow(), actor, action, target, Tier: null, result, traceId),
             cancellationToken);
 
-    internal sealed record HeldCall(string Name, IReadOnlyDictionary<string, string> Arguments, Guid? ConversationId = null);
+    /// <summary>A held call. HostMachine says the call was proposed in real-machine mode, so it runs on the host once approved.</summary>
+    internal sealed record HeldCall(
+        string Name,
+        IReadOnlyDictionary<string, string> Arguments,
+        Guid? ConversationId = null,
+        bool HostMachine = false);
 }
 
 /// <summary>Decides agent tool calls that were held for approval. An approved call runs once, with the arguments it was held with.</summary>
@@ -195,6 +273,7 @@ public sealed class AgentToolActions(
         ApprovalStatus status;
         try
         {
+            using var location = RunLocation.Use(held.HostMachine);
             output = await invoker.InvokeAsync(held.Name, held.Arguments, $"approval:{approvalId}", cancellationToken).ConfigureAwait(false);
             status = ApprovalStatus.Executed;
             summary = "Executed";
@@ -217,7 +296,8 @@ public sealed class AgentToolActions(
                     ContinuationPrompt(held.Name, status, output),
                     "approval-" + approvalId.ToString("N"),
                     cancellationToken,
-                    conversationId)
+                    conversationId,
+                    realMachine: held.HostMachine)
                 .ConfigureAwait(false);
         }
 

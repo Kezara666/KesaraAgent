@@ -86,6 +86,25 @@ public sealed class OpenAiCompatibleProviderTests
         Assert.Contains("\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]", handler.LastRequestBody, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(null, 2048)]
+    [InlineData(8192, 8192)]
+    [InlineData(0, 2048)]
+    public async Task FR41RequestCarriesTheConfiguredAnswerLength(int? configured, int expected)
+    {
+        const string reply = """{"choices":[{"message":{"content":"ok"}}]}""";
+        var handler = new StubHandler(HttpStatusCode.OK, reply);
+        var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/v1/") };
+        var provider = configured is null
+            ? new OpenAiCompatibleProvider("p", http, KeyVariable)
+            : new OpenAiCompatibleProvider("p", http, KeyVariable, configured.Value);
+
+        await provider.CompleteAsync("the-model", "hi", CancellationToken.None);
+
+        Assert.NotNull(handler.LastRequestBody);
+        Assert.Contains($"\"max_tokens\":{expected}", handler.LastRequestBody, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task FR41ToolsAreSentInTheStandardFormat()
     {
@@ -101,6 +120,23 @@ public sealed class OpenAiCompatibleProviderTests
         Assert.Contains("\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"workspace_read\"", handler.LastRequestBody, StringComparison.Ordinal);
         Assert.Contains("\"required\":[\"path\"]", handler.LastRequestBody, StringComparison.Ordinal);
         Assert.Contains("\"tool_choice\":\"auto\"", handler.LastRequestBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR41OptionalInputsAreOfferedButNotRequired()
+    {
+        const string reply = """{"choices":[{"message":{"content":"ok"}}]}""";
+        var handler = new StubHandler(HttpStatusCode.OK, reply);
+        var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/v1/") };
+        var provider = new OpenAiCompatibleProvider("p", http, KeyVariable);
+        var tools = new[] { new ModelTool("workspace_read", "Read a file.", ["path"], ["offset", "limit"]) };
+
+        await provider.ChatAsync("the-model", [new ChatTurn("user", "read it")], tools, CancellationToken.None);
+
+        Assert.NotNull(handler.LastRequestBody);
+        Assert.Contains("\"offset\":{\"type\":\"string\"}", handler.LastRequestBody, StringComparison.Ordinal);
+        Assert.Contains("\"limit\":{\"type\":\"string\"}", handler.LastRequestBody, StringComparison.Ordinal);
+        Assert.Contains("\"required\":[\"path\"]", handler.LastRequestBody, StringComparison.Ordinal);
     }
 
     [Fact]

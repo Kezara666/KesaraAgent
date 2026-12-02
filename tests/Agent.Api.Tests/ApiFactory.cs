@@ -12,11 +12,15 @@ namespace Agent.Api.Tests;
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
     public const string TestToken = "test-token-for-integration-only";
+    public const string TestUsername = "owner";
+    public const string TestPassword = "correct-horse-battery";
 
     private readonly string databasePath = Path.Combine(Path.GetTempPath(), $"agent-tests-{Guid.NewGuid():N}.db");
 
     /// <summary>A throwaway workspace the tests can write files into before calling the API.</summary>
     public string WorkspaceRoot { get; } = Path.Combine(Path.GetTempPath(), $"agent-ws-{Guid.NewGuid():N}");
+
+    private readonly string modelSelectionPath = Path.Combine(Path.GetTempPath(), $"agent-models-{Guid.NewGuid():N}.json");
 
     public static string TestTokenHash =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(TestToken))).ToLowerInvariant();
@@ -38,7 +42,12 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         }
 
 
+        // The model picker writes its choice to a file. Tests use their own file, so the local picker is never changed.
+        builder.UseSetting("Agent:ModelSelectionPath", modelSelectionPath);
+
         builder.UseSetting("Agent:ApiTokenSha256", TestTokenHash);
+        builder.UseSetting("Agent:Login:Username", TestUsername);
+        builder.UseSetting("Agent:Login:PasswordHash", Agent.Core.Security.PasswordHasher.Hash(TestPassword));
         builder.UseSetting("Agent:WorkspaceRoot", WorkspaceRoot);
     }
 
@@ -51,6 +60,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         }
 
         TryDelete(() => File.Delete(databasePath));
+        TryDelete(() => File.Delete(modelSelectionPath));
         TryDelete(() => Directory.Delete(WorkspaceRoot, recursive: true));
     }
 

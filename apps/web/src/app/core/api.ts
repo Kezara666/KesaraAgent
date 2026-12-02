@@ -4,6 +4,11 @@ import { Observable } from 'rxjs';
 
 export type TaskStatus = 'Queued' | 'Running' | 'WaitingApproval' | 'Done' | 'Failed' | 'Cancelled';
 
+export interface LoginResult {
+  token: string;
+  expiresAt: string;
+}
+
 export interface TaskView {
   id: string;
   status: TaskStatus;
@@ -13,6 +18,14 @@ export interface TaskView {
   createdAt: string;
   updatedAt: string;
   conversationId: string | null;
+  /** The model that wrote the reply, once the task is done. */
+  model: string | null;
+  /** The model the person picked when the task ran. Null means automatic. */
+  modelRequested: string | null;
+  /** True when the task ran in auto mode: changes ran without asking. */
+  autoApprove?: boolean;
+  /** True when the task ran its commands on the host computer instead of the sandbox. */
+  realMachine?: boolean;
 }
 
 export interface ApprovalView {
@@ -23,6 +36,13 @@ export interface ApprovalView {
   createdAt: string;
   expiresAt: string;
   resultSummary: string | null;
+  /** What a held agent tool call would use (for example path and content). Sent only to someone who can approve. */
+  arguments?: Record<string, string> | null;
+}
+
+/** The arguments of a held call as a list for display, or an empty list when there are none. */
+export function heldArguments(approval: ApprovalView): { key: string; value: string }[] {
+  return Object.entries(approval.arguments ?? {}).map(([key, value]) => ({ key, value }));
 }
 
 export interface AuditView {
@@ -53,6 +73,26 @@ export interface ToolView {
   requiredInputs: string[];
 }
 
+export interface ModelView {
+  id: string;
+  provider: string;
+  model: string;
+  enabled: boolean;
+  /** Null for models found from the provider, whose abilities are not known in advance. */
+  supportsToolCalling: boolean | null;
+  contextTokens: number;
+  configured: boolean;
+}
+
+export interface ModelListView {
+  /** The model the person picked, or null for automatic. */
+  selected: string | null;
+  /** Configured profiles, in fallback order. */
+  models: ModelView[];
+  /** Models the providers offer that are not configured. Picking one uses a temporary profile. */
+  available: ModelView[];
+}
+
 export interface GeneratedToolView {
   name: string;
   domain: string;
@@ -67,12 +107,38 @@ export class AgentApi {
   private readonly http = inject(HttpClient);
   private readonly base = '/api/v1';
 
-  submitTask(prompt: string, idempotencyKey: string, conversationId?: string): Observable<TaskView> {
-    return this.http.post<TaskView>(
-      `${this.base}/tasks`,
-      conversationId ? { prompt, conversationId } : { prompt },
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    );
+  /** Reads text aloud with the Google voice. The result is a WAV file. */
+  speech(text: string): Observable<Blob> {
+    return this.http.post(`${this.base}/speech`, { text }, { responseType: 'blob' });
+  }
+
+  /** Signs in with the owner's username and password. The result is a session token for this tab. */
+  login(username: string, password: string): Observable<LoginResult> {
+    return this.http.post<LoginResult>(`${this.base}/auth/login`, { username, password });
+  }
+
+  /**
+   * Sends a task. With autoApprove, changes run without asking. With realMachine, commands run on the host computer
+   * instead of the sandbox. The server allows both only for an admin.
+   */
+  submitTask(
+    prompt: string,
+    idempotencyKey: string,
+    conversationId?: string,
+    autoApprove = false,
+    realMachine = false,
+  ): Observable<TaskView> {
+    const body: { prompt: string; conversationId?: string; autoApprove?: boolean; realMachine?: boolean } = { prompt };
+    if (conversationId) {
+      body.conversationId = conversationId;
+    }
+    if (autoApprove) {
+      body.autoApprove = true;
+    }
+    if (realMachine) {
+      body.realMachine = true;
+    }
+    return this.http.post<TaskView>(`${this.base}/tasks`, body, { headers: { 'Idempotency-Key': idempotencyKey } });
   }
 
   getTask(id: string): Observable<TaskView> {
@@ -117,6 +183,15 @@ export class AgentApi {
 
   listTools(): Observable<ToolView[]> {
     return this.http.get<ToolView[]>(`${this.base}/tools`);
+  }
+
+  listModels(): Observable<ModelListView> {
+    return this.http.get<ModelListView>(`${this.base}/models`);
+  }
+
+  /** Picks the model to try first. Null returns to automatic. The other models stay as fallback. */
+  selectModel(profileId: string | null): Observable<ModelListView> {
+    return this.http.put<ModelListView>(`${this.base}/models/selection`, { profileId });
   }
 
   listGeneratedTools(): Observable<GeneratedToolView[]> {

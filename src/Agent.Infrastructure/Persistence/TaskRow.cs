@@ -20,4 +20,12 @@ public sealed class TaskRow
     public DateTimeOffset UpdatedAt { get; set; }
 
     public Guid? ConversationId { get; set; }
+
+    public string? Model { get; set; }
+
+    public string? ModelRequested { get; set; }
+
+    public bool AutoApprove { get; set; }
+
+    public bool RealMachine { get; set; }
 }

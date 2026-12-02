@@ -3,6 +3,7 @@ using Agent.Core.Approvals;
 using Agent.Core.Governance;
 using Agent.Core.Llm;
 using Agent.Core.Ports;
+using Agent.Core.Shell;
 using Agent.Core.Tests.Fakes;
 using Agent.Core.ToolForge;
 using Agent.Core.Workflows;
@@ -94,6 +95,66 @@ public sealed class AgentLoopTests
     }
 
     [Fact]
+    public async Task FR52HeldCallEndsTheRunInsteadOfBeingProposedAgain()
+    {
+        var tools = new FakeTools();
+        var approvals = new InMemoryApprovalStore();
+        // A model that would propose the same write forever if it were allowed to keep going.
+        var model = new ScriptedModel(_ => CallTool("write_note", ("text", "hello")));
+        var loop = Loop(model, tools, approvals);
+
+        var result = await loop.RunAsync("save a note", "alice", "run-7", null, CancellationToken.None);
+
+        Assert.Single(result.PendingApprovals);
+        Assert.Equal(0, tools.Runs);
+        Assert.Equal(2, model.Seen.Count);
+        Assert.Contains("approve", result.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("step limit", result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR52HeldCallSummaryUsesTheModelText()
+    {
+        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
+            ? new ModelAnswer("I proposed a note. I will confirm once you approve it.", [], 1, 1, "p")
+            : CallTool("write_note", ("text", "hello")));
+        var loop = Loop(model, new FakeTools());
+
+        var result = await loop.RunAsync("save a note", "alice", "run-8", null, CancellationToken.None);
+
+        Assert.Equal("I proposed a note. I will confirm once you approve it.", result.Text);
+        Assert.Contains(model.Seen.Last(), turn => turn.Role == "user" && turn.Content!.Contains("do not propose it again", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FR17ApproverSeesTheHeldArgumentsShortenedForDisplay()
+    {
+        var approvals = new InMemoryApprovalStore();
+        var longText = new string('x', HeldToolCallPreview.MaxValueCharacters + 50);
+        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
+            ? new ModelAnswer("Proposed.", [], 1, 1, "p")
+            : CallTool("write_note", ("text", longText)));
+        var loop = Loop(model, new FakeTools(), approvals);
+        var result = await loop.RunAsync("save a note", "alice", "run-9", null, CancellationToken.None);
+        var held = await approvals.GetAsync(result.PendingApprovals[0], CancellationToken.None);
+
+        var preview = HeldToolCallPreview.Arguments(held!);
+
+        Assert.NotNull(preview);
+        Assert.StartsWith(new string('x', HeldToolCallPreview.MaxValueCharacters), preview["text"], StringComparison.Ordinal);
+        Assert.EndsWith("[shortened for display]", preview["text"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FR17OtherApprovalKindsHaveNoPreview()
+    {
+        var request = new ApprovalRequest(
+            Guid.NewGuid(), "command", "python3", "{\"Command\":\"python3 x.py\"}", ApprovalStatus.Pending, Start, Start.AddHours(1), null, null);
+
+        Assert.Null(HeldToolCallPreview.Arguments(request));
+    }
+
+    [Fact]
     public async Task FR52ApprovedToolCallRunsExactlyOnceWithTheHeldArguments()
     {
         var tools = new FakeTools();
@@ -114,6 +175,105 @@ public sealed class AgentLoopTests
         await Assert.ThrowsAsync<ApprovalStateException>(() =>
             actions.DecideAsync(result.PendingApprovals[0], approve: true, "approver", CancellationToken.None));
         Assert.Equal(1, tools.Runs);
+    }
+
+    [Fact]
+    public async Task FR17AutoModeRunsWriteCallsWithoutHoldingThem()
+    {
+        var tools = new FakeTools();
+        var approvals = new InMemoryApprovalStore();
+        var audit = new InMemoryAuditLog();
+        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
+            ? new ModelAnswer("I saved the note.", [], 1, 1, "p")
+            : CallTool("write_note", ("text", "hello")));
+        var loop = Loop(model, tools, approvals, audit);
+
+        var result = await loop.RunAsync("save a note", "alice", "run-10", null, CancellationToken.None, autoApprove: true);
+
+        Assert.Equal("I saved the note.", result.Text);
+        Assert.Empty(result.PendingApprovals);
+        Assert.Empty(await approvals.ListAsync(null, 10, CancellationToken.None));
+        Assert.Equal(1, tools.Runs);
+        Assert.Equal("hello", tools.LastInputs["text"]);
+        Assert.Contains(model.Seen.Last(), turn => turn.Role == "tool" && turn.Content == "written");
+        Assert.Contains(audit.Entries, entry => entry.Action == AgentLoop.AutoApprovedAction && entry.Target == "write_note" && entry.Result == "Executed");
+    }
+
+    [Fact]
+    public async Task FR17AutoModeGetsTheLongerStepLimit()
+    {
+        var tools = new FakeTools();
+        var model = new ScriptedModel(_ => CallTool("write_note", ("text", "again")));
+        var loop = Loop(model, tools);
+
+        var result = await loop.RunAsync("keep writing", "alice", "run-11", null, CancellationToken.None, autoApprove: true);
+
+        Assert.Equal(AgentLoop.AutoMaxSteps, result.Steps);
+        Assert.Equal(AgentLoop.AutoMaxSteps, tools.Runs);
+        Assert.Contains("step limit", result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR17AutoModeTellsTheModelThatChangesRunAtOnce()
+    {
+        var model = new ScriptedModel(_ => new ModelAnswer("ok", [], 1, 1, "p"));
+
+        await Loop(model, new FakeTools()).RunAsync("hi", "alice", "run-12", null, CancellationToken.None, autoApprove: true);
+        await Loop(model, new FakeTools()).RunAsync("hi", "alice", "run-13", null, CancellationToken.None);
+
+        Assert.Contains("Auto mode is on", model.Seen[0][0].Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Auto mode is on", model.Seen[1][0].Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR17RealMachineRunsToolsOnTheHostAndSaysSo()
+    {
+        var tools = new FakeTools();
+        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
+            ? new ModelAnswer("done", [], 1, 1, "p")
+            : CallTool("write_note", ("text", "hello")));
+
+        await Loop(model, tools).RunAsync("save a note", "alice", "run-14", null, CancellationToken.None, autoApprove: true, realMachine: true);
+
+        Assert.True(tools.RanOnHost);
+        Assert.False(RunLocation.IsHost);
+        Assert.Contains("Real-machine mode is on", model.Seen[0][0].Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR17HeldCallFromRealMachineRunsOnTheHostOnceApproved()
+    {
+        var tools = new FakeTools();
+        var approvals = new InMemoryApprovalStore();
+        var audit = new InMemoryAuditLog();
+        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
+            ? new ModelAnswer("waiting", [], 1, 1, "p")
+            : CallTool("write_note", ("text", "hello")));
+        var result = await Loop(model, tools, approvals, audit)
+            .RunAsync("save a note", "alice", "run-15", null, CancellationToken.None, realMachine: true);
+        Assert.Equal(0, tools.Runs);
+
+        var actions = new AgentToolActions(approvals, new ToolRegistry([tools]), audit, new FakeClock(Start));
+        await actions.DecideAsync(result.PendingApprovals[0], approve: true, "approver", CancellationToken.None);
+
+        Assert.Equal(1, tools.Runs);
+        Assert.True(tools.RanOnHost);
+        Assert.False(RunLocation.IsHost);
+    }
+
+    [Fact]
+    public async Task FR17WithoutRealMachineToolsStayInTheSandbox()
+    {
+        var tools = new FakeTools();
+        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
+            ? new ModelAnswer("done", [], 1, 1, "p")
+            : CallTool("write_note", ("text", "hello")));
+
+        await Loop(model, tools).RunAsync("save a note", "alice", "run-16", null, CancellationToken.None, autoApprove: true);
+
+        Assert.Equal(1, tools.Runs);
+        Assert.False(tools.RanOnHost);
+        Assert.DoesNotContain("Real-machine", model.Seen[0][0].Content, StringComparison.Ordinal);
     }
 
     private static AgentLoop Loop(ILlmClient model, FakeTools tools, InMemoryApprovalStore? approvals = null, InMemoryAuditLog? audit = null)
@@ -158,6 +318,8 @@ public sealed class AgentLoopTests
 
         public IReadOnlyDictionary<string, string> LastInputs { get; private set; } = new Dictionary<string, string>();
 
+        public bool RanOnHost { get; private set; }
+
         public ToolDescriptor? Find(string name) => Tools.FirstOrDefault(tool => tool.Name == name);
 
         public IReadOnlyList<ToolDescriptor> List() => Tools;
@@ -166,6 +328,7 @@ public sealed class AgentLoopTests
         {
             Runs++;
             LastInputs = inputs;
+            RanOnHost = RunLocation.IsHost;
             return Task.FromResult(tool == "lookup" ? "value-42" : "written");
         }
     }

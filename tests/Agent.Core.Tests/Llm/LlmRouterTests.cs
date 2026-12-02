@@ -27,6 +27,47 @@ public sealed class LlmRouterTests
     }
 
     [Fact]
+    public async Task ThePickedModelIsTriedFirstAndTheOthersStayAsFallback()
+    {
+        var first = new FakeProvider("p1", _ => new ProviderReply("from first", 1, 1));
+        var second = new FakeProvider("p2", _ => new ProviderReply("from second", 1, 1));
+        var router = new LlmRouter(
+            [Profile("a", "p1"), Profile("b", "p2")],
+            [first, second],
+            new InMemoryUsageLedger(),
+            new FakeClock(Now),
+            selection: new FixedSelection("b"));
+
+        var response = await router.CompleteAsync(new LlmRequest("hello"), CancellationToken.None);
+
+        Assert.Equal("b", response.ProfileId);
+        Assert.Equal(0, first.Calls);
+    }
+
+    [Fact]
+    public async Task ThePickedModelFallsBackWhenItFails()
+    {
+        var router = new LlmRouter(
+            [Profile("a", "p1"), Profile("b", "p2")],
+            [new FakeProvider("p1", _ => new ProviderReply("from first", 1, 1)),
+             new FakeProvider("p2", failWith: ProviderFailureKind.Unavailable)],
+            new InMemoryUsageLedger(),
+            new FakeClock(Now),
+            selection: new FixedSelection("b"));
+
+        var response = await router.CompleteAsync(new LlmRequest("hello"), CancellationToken.None);
+
+        Assert.Equal("a", response.ProfileId);
+    }
+
+    private sealed class FixedSelection(string? profileId) : IModelSelection
+    {
+        public Task<string?> GetAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(profileId);
+
+        public Task SetAsync(string? profileId, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    [Fact]
     public async Task FR42UnavailableProviderAlsoFallsBack()
     {
         var router = Build(
@@ -210,6 +251,26 @@ public sealed class LlmRouterTests
         Assert.Equal("a", alert.ProfileId);
         Assert.Equal(85, alert.Used);
         Assert.Equal(100, alert.Budget);
+    }
+
+    [Fact]
+    public async Task NFR9AnUnlimitedBudgetNeverAlerts()
+    {
+        var ledger = new InMemoryUsageLedger();
+        await ledger.AddAsync("a", Today, 5_000_000_000, CancellationToken.None);
+        var alerts = new RecordingAlerts();
+        var router = new LlmRouter(
+            [Profile("a", "p1", dailyBudget: long.MaxValue)],
+            [new FakeProvider("p1")],
+            ledger,
+            new FakeClock(Now),
+            alerts,
+            retryDelay: TimeSpan.Zero);
+
+        var response = await router.CompleteAsync(new LlmRequest("hello"), CancellationToken.None);
+
+        Assert.Equal("a", response.ProfileId);
+        Assert.Empty(alerts.Raised);
     }
 
     private sealed class FlakyProvider(string providerId, int failures, ProviderFailureKind kind) : IModelProvider

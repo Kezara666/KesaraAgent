@@ -6,9 +6,12 @@ using Agent.Core.Agent;
 using Agent.Core.Approvals;
 using Agent.Core.Devices;
 using Agent.Core.Sandbox;
+using Agent.Core.Security;
 using Agent.Core.Shell;
 using Agent.Core.Tasks;
 using Agent.Core.ToolForge;
+using Agent.Core.Tools;
+using Agent.Core.Web;
 using Agent.Core.Workflows;
 using Agent.Core.Workspace;
 using Agent.Infrastructure;
@@ -16,9 +19,13 @@ using Agent.Infrastructure.Devices;
 using Agent.Infrastructure.Llm;
 using Agent.Infrastructure.Mcp;
 using Agent.Infrastructure.Persistence;
+using Agent.Infrastructure.Shell;
+using Agent.Infrastructure.Voice;
+using Agent.Infrastructure.Web;
 using Agent.Sandbox;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.FileProviders;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -36,9 +43,17 @@ var workspaceRoot = builder.Configuration["Agent:WorkspaceRoot"] ?? "workspace";
 var providerOptions = builder.Configuration.GetSection("Agent:Providers").Get<List<ProviderOptions>>() ?? [];
 var profileOptions = builder.Configuration.GetSection("Agent:ModelProfiles").Get<List<ModelProfileOptions>>() ?? [];
 var toolsRoot = builder.Configuration["Agent:Tools:Root"] ?? "tools";
-builder.Services.AddAgentInfrastructure(database, workspaceRoot, providerOptions, profileOptions, toolsRoot);
+builder.Services.AddAgentInfrastructure(
+    database,
+    workspaceRoot,
+    providerOptions,
+    profileOptions,
+    toolsRoot,
+    builder.Configuration["Agent:ModelSelectionPath"]
+        ?? Path.Combine(builder.Environment.ContentRootPath, "data", "model-selection.json"));
 
-// Shell commands run in the Docker sandbox, never on the host. Images are configured and allowlisted.
+// Shell commands run in the Docker sandbox. Images are configured and allowlisted. Only an agent run that the owner
+// put in real-machine mode sends its commands to the host instead (RunLocation); generated tools never do.
 var bashImage = builder.Configuration["Agent:Sandbox:BashImage"] ?? "alpine:3.20";
 var powerShellImage = builder.Configuration["Agent:Sandbox:PowerShellImage"];
 var toolTestImage = builder.Configuration["Agent:Sandbox:ToolTestImage"] ?? "mcr.microsoft.com/dotnet/sdk:10.0-alpine";
@@ -48,11 +63,13 @@ if (!string.IsNullOrWhiteSpace(powerShellImage))
     allowedImages.Add(powerShellImage);
 }
 builder.Services.AddSingleton<ISandboxRunner>(_ => new DockerSandboxRunner(allowedImages));
-builder.Services.AddSingleton<IShellRunner>(provider => new SandboxShellRunner(
-    provider.GetRequiredService<ISandboxRunner>(),
-    Path.GetFullPath(workspaceRoot),
-    bashImage,
-    powerShellImage));
+builder.Services.AddSingleton<IShellRunner>(provider => new RoutingShellRunner(
+    new SandboxShellRunner(
+        provider.GetRequiredService<ISandboxRunner>(),
+        Path.GetFullPath(workspaceRoot),
+        bashImage,
+        powerShellImage),
+    new HostShellRunner(Path.GetFullPath(workspaceRoot))));
 // Tools for plans: the configured MCP servers, plus the sandboxed test runner for generated tools.
 // Only tools declared in configuration are offered to the planner (FR-9.13).
 var mcpServers = builder.Configuration.GetSection("Agent:McpServers").Get<List<McpServerOptions>>() ?? [];
@@ -64,11 +81,44 @@ builder.Services.AddSingleton(mcpGateway);
 builder.Services.AddSingleton<IToolProvider>(mcpGateway);
 builder.Services.AddSingleton<IToolProvider, WorkspaceToolProvider>();
 builder.Services.AddSingleton<IToolProvider, WorkspaceRunToolProvider>();
+builder.Services.AddSingleton<IToolProvider, GeneralToolProvider>();
+// Web pages are fetched with redirects off and a short timeout. The fetcher itself refuses local addresses.
+builder.Services.AddSingleton<IWebFetcher>(_ => new HttpWebFetcher(new HttpClient(new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+})
+{
+    Timeout = TimeSpan.FromSeconds(15),
+}));
 builder.Services.AddSingleton<ToolRegistry>();
 builder.Services.AddSingleton<IToolCatalog>(provider => provider.GetRequiredService<ToolRegistry>());
 builder.Services.AddSingleton<IToolListing>(provider => provider.GetRequiredService<ToolRegistry>());
 builder.Services.AddSingleton<IToolInvoker>(provider => provider.GetRequiredService<ToolRegistry>());
 builder.Services.AddSingleton<AgentLoop>();
+builder.Services.AddSingleton<LoginSessions>();
+// Google voice for replies. The key comes from GEMINI_API_KEY and never leaves the server.
+// "live" (default) reads through a Live session, which has high free-tier limits. "tts" uses the speech model,
+// which is limited to a few requests per day on the free tier.
+var speechKeyVariable = builder.Configuration["Agent:Voice:ApiKeyVariable"] ?? "GEMINI_API_KEY";
+if (string.Equals(builder.Configuration["Agent:Speech:Engine"], "tts", StringComparison.OrdinalIgnoreCase))
+{
+    builder.Services.AddSingleton<ISpeechEngine>(new GeminiSpeechClient(
+        new HttpClient
+        {
+            BaseAddress = new Uri("https://generativelanguage.googleapis.com/v1beta/", UriKind.Absolute),
+            Timeout = TimeSpan.FromSeconds(60),
+        },
+        speechKeyVariable,
+        builder.Configuration["Agent:Speech:Model"] ?? "gemini-3.1-flash-tts-preview",
+        builder.Configuration["Agent:Speech:Voice"] ?? "Zephyr"));
+}
+else
+{
+    builder.Services.AddSingleton<ISpeechEngine>(new LiveReadAloud(
+        speechKeyVariable,
+        builder.Configuration["Agent:Speech:LiveModel"] ?? "gemini-2.5-flash-native-audio-preview-12-2025"));
+}
+builder.Services.AddSingleton<LoginAttemptLimiter>();
 builder.Services.AddSingleton<AgentToolActions>();
 builder.Services.AddSingleton<CheckpointRestoreActions>();
 builder.Services.AddSingleton<IToolTestRunner>(provider => new SandboxToolTestRunner(
@@ -152,6 +202,23 @@ app.MapDeviceEndpoints();
 app.MapAuditEndpoints();
 app.MapScheduleEndpoints();
 app.MapTokenEndpoints();
+app.MapModelEndpoints();
+app.MapAuthEndpoints();
+app.MapVoiceEndpoints();
+app.UseWebSockets();
+
+// The built web app is served from the same address as the API, so one tunnel reaches both.
+// The files are public because they hold no secrets. Every /api route still needs the API token.
+var webRoot = Path.GetFullPath(
+    builder.Configuration["Agent:WebRoot"]
+    ?? Path.Combine(builder.Environment.ContentRootPath, "..", "..", "apps", "web", "dist", "web", "browser"));
+if (Directory.Exists(webRoot))
+{
+    var webFiles = new PhysicalFileProvider(webRoot);
+    app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = webFiles });
+    app.UseStaticFiles(new StaticFileOptions { FileProvider = webFiles });
+    app.MapFallbackToFile("index.html", new StaticFileOptions { FileProvider = webFiles });
+}
 
 app.Run();
 
