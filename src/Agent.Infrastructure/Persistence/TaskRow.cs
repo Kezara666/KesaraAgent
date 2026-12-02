@@ -27,6 +27,7 @@ public sealed class TaskRow
 
     public bool AutoApprove { get; set; }
 
+    /// <summary>No longer used: every run is on the owner's computer. Kept so the table needs no migration.</summary>
     public bool RealMachine { get; set; }
 
     /// <summary>The agent's steps as JSON: a list of objects with kind and text.</summary>

@@ -1,7 +1,10 @@
 namespace Agent.Core.Llm;
 
-/// <summary>A model a provider offers, found by asking the provider. It is not configured until someone picks it.</summary>
-public sealed record DiscoveredModel(string ProviderId, string ModelId)
+/// <summary>
+/// A model a provider offers, found by asking the provider. It is not configured until someone picks it.
+/// ContextTokens is the model's context window when the provider's list reports it (OpenRouter does), otherwise null.
+/// </summary>
+public sealed record DiscoveredModel(string ProviderId, string ModelId, int? ContextTokens = null)
 {
     /// <summary>The selection key for this model. Provider and model are joined with a bar, which model names never contain.</summary>
     public string Key => ModelKey.For(ProviderId, ModelId);

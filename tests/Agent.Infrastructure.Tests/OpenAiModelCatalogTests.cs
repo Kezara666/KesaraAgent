@@ -23,6 +23,27 @@ public sealed class OpenAiModelCatalogTests
     }
 
     [Fact]
+    public async Task FR43AModelsContextWindowIsReadWhenTheListReportsIt()
+    {
+        var handler = new StubHandler(_ => Json("""
+            {"data":[
+              {"id":"router/long","context_length":1048576},
+              {"id":"groq/fast","context_window":131072},
+              {"id":"vllm/served","max_model_len":65536},
+              {"id":"plain/unknown"}
+            ]}
+            """));
+        var catalog = Build(handler, keys: new() { [KeyVariable] = "secret-value" }, providers: [Provider("openrouter", KeyVariable)]);
+
+        var models = (await catalog.ListAsync(CancellationToken.None)).ToDictionary(model => model.ModelId, model => model.ContextTokens);
+
+        Assert.Equal(1_048_576, models["router/long"]);
+        Assert.Equal(131_072, models["groq/fast"]);
+        Assert.Equal(65_536, models["vllm/served"]);
+        Assert.Null(models["plain/unknown"]);
+    }
+
+    [Fact]
     public async Task LiveAudioAndTranslateModelsAreNotOfferedForChat()
     {
         var handler = new StubHandler(_ => Json("{\"data\":[{\"id\":\"models/gemini-flash-latest\"},{\"id\":\"models/gemini-3.8-live\"},{\"id\":\"models/gemini-2.5-flash-native-audio-dialog\"},{\"id\":\"models/gemini-3.5-live-translate\"}]}"));

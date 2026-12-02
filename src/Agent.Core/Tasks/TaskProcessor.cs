@@ -46,7 +46,6 @@ public sealed class TaskProcessor(ITaskStore store, AgentLoop agent, TimeProvide
                     history,
                     task.ConversationId,
                     task.AutoApprove,
-                    task.RealMachine,
                     SaveProgressAsync)
                 .ConfigureAwait(false);
             var text = run.PendingApprovals.Count == 0

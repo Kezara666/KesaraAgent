@@ -3,7 +3,6 @@ using Agent.Core.Approvals;
 using Agent.Core.Governance;
 using Agent.Core.Llm;
 using Agent.Core.Ports;
-using Agent.Core.Shell;
 using Agent.Core.Tests.Fakes;
 using Agent.Core.ToolForge;
 using Agent.Core.Workflows;
@@ -240,55 +239,20 @@ public sealed class AgentLoopTests
         Assert.DoesNotContain("Auto mode is on", model.Seen[1][0].Content, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task FR17RealMachineRunsToolsOnTheHostAndSaysSo()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FR17EveryRunTellsTheModelCommandsRunInPowerShellOnThisComputer(bool autoApprove)
     {
-        var tools = new FakeTools();
-        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
-            ? new ModelAnswer("done", [], 1, 1, "p")
-            : CallTool("write_note", ("text", "hello")));
+        var model = new ScriptedModel(_ => new ModelAnswer("ok", [], 1, 1, "p"));
 
-        await Loop(model, tools).RunAsync("save a note", "alice", "run-14", null, CancellationToken.None, autoApprove: true, realMachine: true);
+        await Loop(model, new FakeTools()).RunAsync("hi", "alice", "run-14", null, CancellationToken.None, autoApprove: autoApprove);
 
-        Assert.True(tools.RanOnHost);
-        Assert.False(RunLocation.IsHost);
-        Assert.Contains("Real-machine mode is on", model.Seen[0][0].Content, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task FR17HeldCallFromRealMachineRunsOnTheHostOnceApproved()
-    {
-        var tools = new FakeTools();
-        var approvals = new InMemoryApprovalStore();
-        var audit = new InMemoryAuditLog();
-        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
-            ? new ModelAnswer("waiting", [], 1, 1, "p")
-            : CallTool("write_note", ("text", "hello")));
-        var result = await Loop(model, tools, approvals, audit)
-            .RunAsync("save a note", "alice", "run-15", null, CancellationToken.None, realMachine: true);
-        Assert.Equal(0, tools.Runs);
-
-        var actions = new AgentToolActions(approvals, new ToolRegistry([tools]), audit, new FakeClock(Start));
-        await actions.DecideAsync(result.PendingApprovals[0], approve: true, "approver", CancellationToken.None);
-
-        Assert.Equal(1, tools.Runs);
-        Assert.True(tools.RanOnHost);
-        Assert.False(RunLocation.IsHost);
-    }
-
-    [Fact]
-    public async Task FR17WithoutRealMachineToolsStayInTheSandbox()
-    {
-        var tools = new FakeTools();
-        var model = new ScriptedModel(turns => turns.Any(turn => turn.Role == "tool")
-            ? new ModelAnswer("done", [], 1, 1, "p")
-            : CallTool("write_note", ("text", "hello")));
-
-        await Loop(model, tools).RunAsync("save a note", "alice", "run-16", null, CancellationToken.None, autoApprove: true);
-
-        Assert.Equal(1, tools.Runs);
-        Assert.False(tools.RanOnHost);
-        Assert.DoesNotContain("Real-machine", model.Seen[0][0].Content, StringComparison.Ordinal);
+        var system = model.Seen[0][0].Content;
+        Assert.Contains("PowerShell on the person's own computer", system, StringComparison.Ordinal);
+        // A folder such as "mayhembot_[unknowncheats.me]_" is missing to Test-Path -Path but found with -LiteralPath.
+        Assert.Contains("-LiteralPath", system, StringComparison.Ordinal);
+        Assert.DoesNotContain("sandbox", system, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -382,8 +346,6 @@ public sealed class AgentLoopTests
 
         public IReadOnlyDictionary<string, string> LastInputs { get; private set; } = new Dictionary<string, string>();
 
-        public bool RanOnHost { get; private set; }
-
         public ToolDescriptor? Find(string name) => Tools.FirstOrDefault(tool => tool.Name == name);
 
         public IReadOnlyList<ToolDescriptor> List() => Tools;
@@ -392,7 +354,6 @@ public sealed class AgentLoopTests
         {
             Runs++;
             LastInputs = inputs;
-            RanOnHost = RunLocation.IsHost;
             return Task.FromResult(tool == "lookup" ? "value-42" : "written");
         }
     }

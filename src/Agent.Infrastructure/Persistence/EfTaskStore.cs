@@ -95,7 +95,6 @@ public sealed class EfTaskStore(IDbContextFactory<AgentDbContext> factory) : ITa
         Model = task.Model,
         ModelRequested = task.ModelRequested,
         AutoApprove = task.AutoApprove,
-        RealMachine = task.RealMachine,
         Activity = task.Activity is null ? null : JsonSerializer.Serialize(task.Activity, ActivityJson),
         ContextUsed = task.Context?.Used,
         ContextLimit = task.Context?.Limit,
@@ -115,7 +114,6 @@ public sealed class EfTaskStore(IDbContextFactory<AgentDbContext> factory) : ITa
         row.Model,
         row.ModelRequested,
         row.AutoApprove,
-        row.RealMachine,
         ReadActivity(row.Activity),
         row.ContextUsed is { } used ? new ContextUse(used, row.ContextLimit ?? 0, row.ContextTrimmed) : null);
 

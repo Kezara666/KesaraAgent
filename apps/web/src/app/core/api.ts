@@ -24,8 +24,6 @@ export interface TaskView {
   modelRequested: string | null;
   /** True when the task ran in auto mode: changes ran without asking. */
   autoApprove?: boolean;
-  /** True when the task ran its commands on the host computer instead of the sandbox. */
-  realMachine?: boolean;
   /** The agent's steps so far: its thinking, messages, and tool calls. Grows while the task runs. */
   activity?: TaskStepView[] | null;
   /** How full the model's context was on its latest call. Null before the first call. */
@@ -179,26 +177,19 @@ export class AgentApi {
     return this.http.post<LoginResult>(`${this.base}/auth/login`, { username, password });
   }
 
-  /**
-   * Sends a task. With autoApprove, changes run without asking. With realMachine, commands run on the host computer
-   * instead of the sandbox. The server allows both only for an admin.
-   */
+  /** Sends a task. With autoApprove, changes run without asking. The server allows it only for an admin. */
   submitTask(
     prompt: string,
     idempotencyKey: string,
     conversationId?: string,
     autoApprove = false,
-    realMachine = false,
   ): Observable<TaskView> {
-    const body: { prompt: string; conversationId?: string; autoApprove?: boolean; realMachine?: boolean } = { prompt };
+    const body: { prompt: string; conversationId?: string; autoApprove?: boolean } = { prompt };
     if (conversationId) {
       body.conversationId = conversationId;
     }
     if (autoApprove) {
       body.autoApprove = true;
-    }
-    if (realMachine) {
-      body.realMachine = true;
     }
     return this.http.post<TaskView>(`${this.base}/tasks`, body, { headers: { 'Idempotency-Key': idempotencyKey } });
   }

@@ -59,13 +59,15 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IReadOnlyList<ModelProfile>>(profiles);
         services.AddSingleton(new UnmeteredProviders(UnmeteredProviderIds(providerOptions)));
         services.AddSingleton<IModelSelection>(new FileModelSelection(modelSelectionPath));
-        services.AddSingleton<IModelCapabilities>(_ => new OllamaModelCapabilities(
-            providerOptions,
-            option => new HttpClient
-            {
-                BaseAddress = new Uri(OllamaRoot(option.BaseUrl) + "/", UriKind.Absolute),
-                Timeout = TimeSpan.FromSeconds(15),
-            }));
+        services.AddSingleton<IModelCapabilities>(serviceProvider => new ProviderModelCapabilities(
+            new OllamaModelCapabilities(
+                providerOptions,
+                option => new HttpClient
+                {
+                    BaseAddress = new Uri(OllamaRoot(option.BaseUrl) + "/", UriKind.Absolute),
+                    Timeout = TimeSpan.FromSeconds(15),
+                }),
+            serviceProvider.GetRequiredService<IModelCatalog>()));
         services.AddSingleton<IModelCatalog>(serviceProvider => new OpenAiModelCatalog(
             providerOptions,
             option => new HttpClient

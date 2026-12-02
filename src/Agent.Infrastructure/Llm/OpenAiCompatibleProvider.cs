@@ -48,6 +48,77 @@ public sealed class OpenAiCompatibleProvider(
             throw new ProviderException(ProviderFailureKind.Rejected, $"Environment variable {apiKeyVariable} is not set.");
         }
 
+        var first = await SendAsync(model, turns, tools, apiKey, cancellationToken).ConfigureAwait(false);
+        if (first.Reply is not null)
+        {
+            return first.Reply;
+        }
+
+        // A model that thinks until the answer limit returns no answer, or a tool call cut off mid-arguments. Ask once
+        // more, with the end of its notes, to answer at once. Any other empty reply is a failure as before.
+        if (!first.HitLimit)
+        {
+            throw new ProviderException(ProviderFailureKind.Unavailable, first.Problem);
+        }
+
+        var retryTurns = turns.ToList();
+        if (!string.IsNullOrWhiteSpace(first.Reasoning))
+        {
+            retryTurns.Add(new ChatTurn("assistant", "My notes so far (cut off): …" + Tail(first.Reasoning, ReasoningCarryCharacters)));
+        }
+
+        retryTurns.Add(new ChatTurn("user", AnswerNowPrompt));
+        var second = await SendAsync(model, retryTurns, tools, apiKey, cancellationToken).ConfigureAwait(false);
+        if (second.Reply is null)
+        {
+            throw new ProviderException(ProviderFailureKind.Unavailable, first.Problem + " Asking for an answer at once did not help.");
+        }
+
+        var thinking = string.Join(
+            "\n\n",
+            new[]
+            {
+                string.IsNullOrWhiteSpace(first.Reasoning) ? null : "…" + Tail(first.Reasoning, ReasoningCarryCharacters),
+                "[Thought until the answer limit without answering, so it was asked to answer at once.]",
+                second.Reply.Reasoning,
+            }.Where(part => part is not null));
+
+        return second.Reply with
+        {
+            InputTokens = first.InputTokens + second.Reply.InputTokens,
+            OutputTokens = first.OutputTokens + second.Reply.OutputTokens,
+            Reasoning = thinking,
+            ContextInputTokens = second.Reply.InputTokens,
+        };
+    }
+
+    /// <summary>Sent after a reply that used the whole answer limit on thinking. Asks for a tool call or an answer now.</summary>
+    public const string AnswerNowPrompt =
+        "You used all your room thinking and gave no answer. Do not think at length now. "
+        + "Reply at once: call one tool with short arguments, or give your final answer.";
+
+    // How much of the cut-off thinking is passed back on the retry, so its progress is not lost.
+    private const int ReasoningCarryCharacters = 1500;
+
+    private static string Tail(string text, int length)
+    {
+        var trimmed = text.Trim();
+        return trimmed.Length <= length ? trimmed : trimmed[^length..];
+    }
+
+    /// <summary>
+    /// One call. Reply is null when the model gave no usable answer; then Problem says why, and HitLimit says whether
+    /// it stopped at the answer limit (or thought without answering), which is worth one retry.
+    /// </summary>
+    private sealed record Attempt(ChatReply? Reply, string Problem, bool HitLimit, string? Reasoning, long InputTokens, long OutputTokens);
+
+    private async Task<Attempt> SendAsync(
+        string model,
+        IReadOnlyList<ChatTurn> turns,
+        IReadOnlyList<ModelTool> tools,
+        string? apiKey,
+        CancellationToken cancellationToken)
+    {
         var body = new WireRequest(
             model,
             turns.Select(ToWire).ToList(),
@@ -98,7 +169,16 @@ public sealed class OpenAiCompatibleProvider(
             var payload = await response.Content.ReadFromJsonAsync<ChatResponse>(cancellationToken).ConfigureAwait(false)
                 ?? throw new ProviderException(ProviderFailureKind.Unavailable, "Empty response.");
 
-            var message = payload.Choices.FirstOrDefault()?.Message;
+            var choice = payload.Choices.FirstOrDefault();
+            var message = choice?.Message;
+            var reasoning = message?.Reasoning ?? message?.ReasoningContent;
+            reasoning = string.IsNullOrWhiteSpace(reasoning) ? null : reasoning.Trim();
+            var text = message?.Content;
+            var lastUser = turns.LastOrDefault(turn => turn.Role == "user")?.Content ?? string.Empty;
+            var inputTokens = payload.Usage?.PromptTokens ?? EstimateTokens(lastUser);
+            var outputTokens = payload.Usage?.CompletionTokens ?? EstimateTokens((text ?? string.Empty) + reasoning);
+            var stoppedAtLimit = string.Equals(choice?.FinishReason, "length", StringComparison.Ordinal);
+
             List<ModelToolCall> calls;
             try
             {
@@ -107,22 +187,27 @@ public sealed class OpenAiCompatibleProvider(
             catch (JsonException)
             {
                 // A reply cut off at the output limit can end inside a tool call's arguments.
-                throw new ProviderException(ProviderFailureKind.Unavailable, "Tool call arguments were not valid JSON.");
-            }
-            var text = message?.Content;
-            if (string.IsNullOrEmpty(text) && calls.Count == 0)
-            {
-                throw new ProviderException(ProviderFailureKind.Unavailable, "Response had no text.");
+                return new Attempt(null, "Tool call arguments were not valid JSON.", HitLimit: true, reasoning, inputTokens, outputTokens);
             }
 
-            var lastUser = turns.LastOrDefault(turn => turn.Role == "user")?.Content ?? string.Empty;
-            var reasoning = message?.Reasoning ?? message?.ReasoningContent;
-            return new ChatReply(
-                text,
-                calls,
-                payload.Usage?.PromptTokens ?? EstimateTokens(lastUser),
-                payload.Usage?.CompletionTokens ?? EstimateTokens(text ?? string.Empty),
-                string.IsNullOrWhiteSpace(reasoning) ? null : reasoning.Trim());
+            if (string.IsNullOrEmpty(text) && calls.Count == 0)
+            {
+                return new Attempt(
+                    null,
+                    "Response had no text.",
+                    HitLimit: stoppedAtLimit || reasoning is not null,
+                    reasoning,
+                    inputTokens,
+                    outputTokens);
+            }
+
+            return new Attempt(
+                new ChatReply(text, calls, inputTokens, outputTokens, reasoning),
+                string.Empty,
+                HitLimit: false,
+                reasoning,
+                inputTokens,
+                outputTokens);
         }
     }
 
@@ -222,6 +307,10 @@ public sealed class OpenAiCompatibleProvider(
     {
         [JsonPropertyName("message")]
         public ChoiceMessage? Message { get; init; }
+
+        /// <summary>"length" when the reply stopped at the answer limit.</summary>
+        [JsonPropertyName("finish_reason")]
+        public string? FinishReason { get; init; }
     }
 
     public sealed class ChoiceMessage

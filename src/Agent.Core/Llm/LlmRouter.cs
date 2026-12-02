@@ -45,13 +45,13 @@ public sealed class LlmRouter(
         ArgumentException.ThrowIfNullOrEmpty(request.Prompt);
 
         var turns = new[] { new ChatTurn("user", request.Prompt) };
-        var (reply, profile, _, _, _) = await RouteAsync(turns, [], request.RequiresToolCalling, cancellationToken).ConfigureAwait(false);
+        var (reply, profile, _, _, _, _) = await RouteAsync(turns, [], request.RequiresToolCalling, cancellationToken).ConfigureAwait(false);
         return new LlmResponse(reply.Text ?? string.Empty, profile.Id, profile.Model, reply.InputTokens + reply.OutputTokens);
     }
 
     public async Task<ModelAnswer> ChatAsync(IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools, CancellationToken cancellationToken)
     {
-        var (reply, profile, requested, chatOnly, trimmed) = await RouteAsync(turns, tools, requiresToolCalling: tools.Count > 0, cancellationToken)
+        var (reply, profile, requested, chatOnly, trimmed, window) = await RouteAsync(turns, tools, requiresToolCalling: tools.Count > 0, cancellationToken)
             .ConfigureAwait(false);
         return new ModelAnswer(
             reply.Text,
@@ -62,11 +62,38 @@ public sealed class LlmRouter(
             requested,
             chatOnly,
             reply.Reasoning,
-            profile.ContextTokens,
-            trimmed);
+            window,
+            trimmed,
+            reply.ContextInputTokens ?? reply.InputTokens);
     }
 
-    private async Task<(ChatReply Reply, ModelProfile Profile, string? Requested, bool ChatOnly, bool Trimmed)> RouteAsync(
+    /// <summary>
+    /// When the server reports the model's window, one part in this many is kept for the answer, because the prompt and
+    /// the answer share it and a local model can think at length.
+    /// </summary>
+    public const int AnswerShareOfWindow = 4;
+
+    // Real prompt tokens per estimated token, per profile, learned from what the provider reported. Code, paths, and
+    // command output take more tokens per character than prose, so the estimate alone lets a prompt outgrow the window.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, double> tokensPerEstimate = new(StringComparer.Ordinal);
+
+    /// <summary>The largest correction applied to the estimate, so one odd count cannot shrink every later prompt.</summary>
+    public const double MaxTokensPerEstimate = 3.0;
+
+    private void Calibrate(string profileId, ChatReply reply, IReadOnlyList<ChatTurn> sentTurns, IReadOnlyList<ModelTool> sentTools)
+    {
+        // A reply that took a second call has a different prompt, so its count says nothing about this estimate.
+        if (reply.ContextInputTokens is not null || reply.InputTokens <= 0)
+        {
+            return;
+        }
+
+        var estimate = ToTokens(CountCharacters(sentTurns, sentTools));
+        var ratio = Math.Clamp(reply.InputTokens / (double)estimate, 1.0, MaxTokensPerEstimate);
+        tokensPerEstimate[profileId] = ratio;
+    }
+
+    private async Task<(ChatReply Reply, ModelProfile Profile, string? Requested, bool ChatOnly, bool Trimmed, int Window)> RouteAsync(
         IReadOnlyList<ChatTurn> turns,
         IReadOnlyList<ModelTool> tools,
         bool requiresToolCalling,
@@ -85,8 +112,15 @@ public sealed class LlmRouter(
                 continue;
             }
 
-            // A long agent run can outgrow the model's context. Older tool output is shortened first.
-            var fitted = FitToContext(turns, chatOnly ? [] : tools, profile.ContextTokens);
+            // A long agent run can outgrow the model's context. Older tool output is shortened first. The window the
+            // server reports wins over the configured size, and part of it is kept for the answer, which shares it.
+            var reported = capabilities is null
+                ? null
+                : await capabilities.ContextWindowAsync(profile.ProviderId, profile.Model, cancellationToken).ConfigureAwait(false);
+            var window = reported ?? profile.ContextTokens;
+            var promptBudget = reported is { } size ? size - (size / AnswerShareOfWindow) : profile.ContextTokens;
+            var ratio = tokensPerEstimate.GetValueOrDefault(profile.Id, 1.0);
+            var fitted = FitToContext(turns, chatOnly ? [] : tools, promptBudget, ratio);
             if (fitted is null)
             {
                 attempts.Add($"{profile.Id}:context-too-long");
@@ -118,8 +152,9 @@ public sealed class LlmRouter(
                     var tokens = reply.InputTokens + reply.OutputTokens;
                     await ledger.AddAsync(profile.Id, today, tokens, cancellationToken).ConfigureAwait(false);
                     await MaybeAlertAsync(profile, today, used + tokens, cancellationToken).ConfigureAwait(false);
+                    Calibrate(profile.Id, reply, sentTurns, sentTools);
 
-                    return (reply, profile, requested, chatOnly, !ReferenceEquals(fitted, turns));
+                    return (reply, profile, requested, chatOnly, !ReferenceEquals(fitted, turns), window);
                 }
                 catch (ProviderException exception) when (IsTransient(exception.Kind) && attempt < limit)
                 {
@@ -243,10 +278,16 @@ public sealed class LlmRouter(
     /// tool results, the system prompt, and every user and assistant turn are kept, and each tool result keeps its
     /// call id, so the conversation stays valid. Returns null when even that is too long.
     /// </summary>
-    public static IReadOnlyList<ChatTurn>? FitToContext(IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools, int contextTokens)
+    public static IReadOnlyList<ChatTurn>? FitToContext(
+        IReadOnlyList<ChatTurn> turns,
+        IReadOnlyList<ModelTool> tools,
+        int contextTokens,
+        double tokensPerEstimate = 1.0)
     {
+        // The estimate is scaled by what the model's real counts showed, so the comparison is in real tokens.
+        var limit = (long)(contextTokens / Math.Max(1.0, tokensPerEstimate));
         var characters = CountCharacters(turns, tools);
-        if (ToTokens(characters) <= contextTokens)
+        if (ToTokens(characters) <= limit)
         {
             return turns;
         }
@@ -273,7 +314,7 @@ public sealed class LlmRouter(
 
             fitted[index] = fitted[index] with { Content = RemovedToolOutputNote };
             characters -= content.Length - RemovedToolOutputNote.Length;
-            if (ToTokens(characters) <= contextTokens)
+            if (ToTokens(characters) <= limit)
             {
                 return fitted;
             }

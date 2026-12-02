@@ -104,7 +104,7 @@ public sealed partial class OpenAiModelCatalog(
                         var modelId = id.GetString();
                         if (!string.IsNullOrWhiteSpace(modelId) && IsChatModel(modelId))
                         {
-                            models.Add(new DiscoveredModel(provider.Id, modelId));
+                            models.Add(new DiscoveredModel(provider.Id, modelId, ContextWindow(item)));
                         }
                     }
                 }
@@ -117,6 +117,24 @@ public sealed partial class OpenAiModelCatalog(
             // Unreachable or malformed. The provider is left out, and its details are not shown.
             return Failed;
         }
+    }
+
+    // Names providers use for a model's context window in their model list: OpenRouter "context_length", Groq
+    // "context_window", vLLM-based servers (some NIM endpoints) "max_model_len".
+    private static readonly string[] ContextFields = ["context_length", "context_window", "max_model_len"];
+
+    private static int? ContextWindow(JsonElement item)
+    {
+        foreach (var field in ContextFields)
+        {
+            if (item.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number
+                && value.TryGetInt64(out var tokens) && tokens > 0)
+            {
+                return (int)Math.Min(tokens, int.MaxValue);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

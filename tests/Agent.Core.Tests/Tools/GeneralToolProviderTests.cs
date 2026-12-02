@@ -60,47 +60,15 @@ public sealed class GeneralToolProviderTests
     }
 
     [Theory]
-    [InlineData("curl https://example.com")]
-    [InlineData("ls | grep secret")]
+    [InlineData("Get-ChildItem | Select-Object -First 3")]
     [InlineData("git push origin main")]
-    [InlineData("/bin/sh -c id")]
-    public async Task ShellRefusesCommandsThePolicyDoesNotAllowWithoutRunningThem(string command)
+    [InlineData("curl https://example.com")]
+    public async Task FR17ShellRunsAnyCommandInPowerShellOnThisComputer(string command)
     {
         var shell = new RecordingShell();
         var tools = new GeneralToolProvider(shell, new RecordingWeb(), new FakeClock(Start));
 
         var output = await tools.InvokeAsync(GeneralToolProvider.ShellName, new Dictionary<string, string> { ["command"] = command }, "k", CancellationToken.None);
-
-        Assert.StartsWith("Not run.", output, StringComparison.Ordinal);
-        Assert.Null(shell.LastCommand);
-    }
-
-    [Fact]
-    public async Task ShellRunsAnAllowedCommandAndReportsTheExitCode()
-    {
-        var shell = new RecordingShell();
-        var tools = new GeneralToolProvider(shell, new RecordingWeb(), new FakeClock(Start));
-
-        var output = await tools.InvokeAsync(GeneralToolProvider.ShellName, new Dictionary<string, string> { ["command"] = "ls" }, "k", CancellationToken.None);
-
-        Assert.Equal("ls", shell.LastCommand);
-        Assert.StartsWith("Exit code 0.", output, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("Get-ChildItem | Select-Object -First 3")]
-    [InlineData("git push origin main")]
-    [InlineData("curl https://example.com")]
-    public async Task FR17RealMachineShellRunsAnyCommandInPowerShell(string command)
-    {
-        var shell = new RecordingShell();
-        var tools = new GeneralToolProvider(shell, new RecordingWeb(), new FakeClock(Start));
-
-        string output;
-        using (RunLocation.Use(host: true))
-        {
-            output = await tools.InvokeAsync(GeneralToolProvider.ShellName, new Dictionary<string, string> { ["command"] = command }, "k", CancellationToken.None);
-        }
 
         Assert.Equal(command, shell.LastCommand);
         Assert.Equal(ShellKind.PowerShell, shell.LastRequest!.Shell);
@@ -109,16 +77,14 @@ public sealed class GeneralToolProviderTests
     }
 
     [Fact]
-    public void FR17ShellDescriptionSaysWhereTheCommandRuns()
+    public void FR17ShellDescriptionSaysTheCommandRunsOnThisComputer()
     {
         var tools = new GeneralToolProvider(new RecordingShell(), new RecordingWeb(), new FakeClock(Start));
+        var shell = tools.Find(GeneralToolProvider.ShellName)!;
 
-        Assert.Contains("sandbox", tools.Find(GeneralToolProvider.ShellName)!.Description, StringComparison.Ordinal);
-        using (RunLocation.Use(host: true))
-        {
-            Assert.Contains("PowerShell", tools.Find(GeneralToolProvider.ShellName)!.Description, StringComparison.Ordinal);
-            Assert.Equal(SideEffect.Write, tools.Find(GeneralToolProvider.ShellName)!.SideEffect);
-        }
+        Assert.Contains("PowerShell", shell.Description, StringComparison.Ordinal);
+        Assert.DoesNotContain("sandbox", shell.Description, StringComparison.Ordinal);
+        Assert.Equal(SideEffect.Write, shell.SideEffect);
     }
 
     private sealed class RecordingShell : IShellRunner
