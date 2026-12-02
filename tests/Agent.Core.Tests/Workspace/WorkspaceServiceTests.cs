@@ -62,9 +62,61 @@ public sealed class WorkspaceServiceTests
         Assert.Equal("keep me", files.Contents["notes.md"]);
     }
 
+    [Fact]
+    public async Task DeleteToolRemovesTheFileAndReportsIt()
+    {
+        var files = new InMemoryWorkspaceFiles(new Dictionary<string, string> { ["old.md"] = "x", ["keep.md"] = "y" });
+        var tools = new WorkspaceToolProvider(new WorkspaceService(files));
+
+        var output = await tools.InvokeAsync(WorkspaceToolProvider.DeleteName, new Dictionary<string, string> { ["path"] = "old.md" }, "k", CancellationToken.None);
+
+        Assert.DoesNotContain("old.md", files.Contents.Keys);
+        Assert.Contains("keep.md", files.Contents.Keys);
+        Assert.StartsWith("Deleted old.md.", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MoveToolRenamesTheFileAndKeepsItsContent()
+    {
+        var files = new InMemoryWorkspaceFiles(new Dictionary<string, string> { ["draft.md"] = "text" });
+        var tools = new WorkspaceToolProvider(new WorkspaceService(files));
+
+        var output = await tools.InvokeAsync(
+            WorkspaceToolProvider.MoveName,
+            new Dictionary<string, string> { ["from"] = "draft.md", ["to"] = "final/notes.md" },
+            "k",
+            CancellationToken.None);
+
+        Assert.DoesNotContain("draft.md", files.Contents.Keys);
+        Assert.Equal("text", files.Contents["final/notes.md"]);
+        Assert.Equal("Moved draft.md to final/notes.md.", output);
+    }
+
     private sealed class InMemoryWorkspaceFiles(IDictionary<string, string> initial) : IWorkspaceFileSystem
     {
         public Dictionary<string, string> Contents { get; } = new(initial, StringComparer.Ordinal);
+
+        public Task DeleteTextAsync(string relativePath, CancellationToken cancellationToken)
+        {
+            if (!Contents.Remove(relativePath))
+            {
+                throw new FileNotFoundException(relativePath);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public Task MoveTextAsync(string fromRelativePath, string toRelativePath, CancellationToken cancellationToken)
+        {
+            if (Contents.ContainsKey(toRelativePath))
+            {
+                throw new IOException("The destination already exists.");
+            }
+
+            Contents[toRelativePath] = Contents[fromRelativePath];
+            Contents.Remove(fromRelativePath);
+            return Task.CompletedTask;
+        }
 
         public Task<string> ReadTextAsync(string relativePath, CancellationToken cancellationToken) =>
             Task.FromResult(Contents.TryGetValue(relativePath, out var text)

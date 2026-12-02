@@ -27,6 +27,47 @@ public sealed class LlmRouterTests
     }
 
     [Fact]
+    public async Task ThePickedModelIsTriedFirstAndTheOthersStayAsFallback()
+    {
+        var first = new FakeProvider("p1", _ => new ProviderReply("from first", 1, 1));
+        var second = new FakeProvider("p2", _ => new ProviderReply("from second", 1, 1));
+        var router = new LlmRouter(
+            [Profile("a", "p1"), Profile("b", "p2")],
+            [first, second],
+            new InMemoryUsageLedger(),
+            new FakeClock(Now),
+            selection: new FixedSelection("b"));
+
+        var response = await router.CompleteAsync(new LlmRequest("hello"), CancellationToken.None);
+
+        Assert.Equal("b", response.ProfileId);
+        Assert.Equal(0, first.Calls);
+    }
+
+    [Fact]
+    public async Task ThePickedModelFallsBackWhenItFails()
+    {
+        var router = new LlmRouter(
+            [Profile("a", "p1"), Profile("b", "p2")],
+            [new FakeProvider("p1", _ => new ProviderReply("from first", 1, 1)),
+             new FakeProvider("p2", failWith: ProviderFailureKind.Unavailable)],
+            new InMemoryUsageLedger(),
+            new FakeClock(Now),
+            selection: new FixedSelection("b"));
+
+        var response = await router.CompleteAsync(new LlmRequest("hello"), CancellationToken.None);
+
+        Assert.Equal("a", response.ProfileId);
+    }
+
+    private sealed class FixedSelection(string? profileId) : IModelSelection
+    {
+        public Task<string?> GetAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(profileId);
+
+        public Task SetAsync(string? profileId, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    [Fact]
     public async Task FR42UnavailableProviderAlsoFallsBack()
     {
         var router = Build(

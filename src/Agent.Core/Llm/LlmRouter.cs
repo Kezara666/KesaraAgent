@@ -14,9 +14,15 @@ public sealed class LlmRouter(
     IUsageLedger ledger,
     TimeProvider clock,
     IQuotaAlerts? alerts = null,
-    TimeSpan? retryDelay = null) : ILlmClient
+    TimeSpan? retryDelay = null,
+    IModelSelection? selection = null,
+    IModelCapabilities? capabilities = null) : ILlmClient
 {
     public const int MaxAttemptsLimit = 5;
+
+    /// <summary>Told to a picked model that cannot use tools, so it does not pretend to read or change files.</summary>
+    public const string ChatOnlyNote =
+        "This model cannot use tools in this conversation. Answer in plain text. Do not claim to read, search, create, edit, or run anything.";
 
     private readonly Dictionary<string, IModelProvider> providersById =
         providers.ToDictionary(provider => provider.ProviderId, StringComparer.Ordinal);
@@ -31,18 +37,18 @@ public sealed class LlmRouter(
         ArgumentException.ThrowIfNullOrEmpty(request.Prompt);
 
         var turns = new[] { new ChatTurn("user", request.Prompt) };
-        var (reply, profile) = await RouteAsync(turns, [], request.RequiresToolCalling, cancellationToken).ConfigureAwait(false);
+        var (reply, profile, _, _) = await RouteAsync(turns, [], request.RequiresToolCalling, cancellationToken).ConfigureAwait(false);
         return new LlmResponse(reply.Text ?? string.Empty, profile.Id, profile.Model, reply.InputTokens + reply.OutputTokens);
     }
 
     public async Task<ModelAnswer> ChatAsync(IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools, CancellationToken cancellationToken)
     {
-        var (reply, profile) = await RouteAsync(turns, tools, requiresToolCalling: tools.Count > 0, cancellationToken)
+        var (reply, profile, requested, chatOnly) = await RouteAsync(turns, tools, requiresToolCalling: tools.Count > 0, cancellationToken)
             .ConfigureAwait(false);
-        return new ModelAnswer(reply.Text, reply.ToolCalls, reply.InputTokens, reply.OutputTokens, profile.Id);
+        return new ModelAnswer(reply.Text, reply.ToolCalls, reply.InputTokens, reply.OutputTokens, profile.Id, requested, chatOnly);
     }
 
-    private async Task<(ChatReply Reply, ModelProfile Profile)> RouteAsync(
+    private async Task<(ChatReply Reply, ModelProfile Profile, string? Requested, bool ChatOnly)> RouteAsync(
         IReadOnlyList<ChatTurn> turns,
         IReadOnlyList<ModelTool> tools,
         bool requiresToolCalling,
@@ -52,9 +58,12 @@ public sealed class LlmRouter(
         var estimatedPromptTokens = EstimateTurns(turns, tools);
         var attempts = new List<string>();
 
-        foreach (var profile in profiles)
+        var (ordered, requested) = await OrderedProfilesAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var profile in ordered)
         {
-            if (!IsEligible(profile, requiresToolCalling, estimatedPromptTokens))
+            // Only the model the person picked may answer in chat-only mode. Automatic fallback still needs tool support.
+            var chatOnly = requiresToolCalling && requested == profile.Id && !await SupportsToolsAsync(profile, cancellationToken).ConfigureAwait(false);
+            if (!IsEligible(profile, requiresToolCalling && !chatOnly, estimatedPromptTokens))
             {
                 continue;
             }
@@ -77,13 +86,15 @@ public sealed class LlmRouter(
             {
                 try
                 {
-                    var reply = await provider.ChatAsync(profile.Model, turns, tools, cancellationToken).ConfigureAwait(false);
+                    var sentTurns = chatOnly ? WithChatOnlyNote(turns) : turns;
+                    IReadOnlyList<ModelTool> sentTools = chatOnly ? [] : tools;
+                    var reply = await provider.ChatAsync(profile.Model, sentTurns, sentTools, cancellationToken).ConfigureAwait(false);
 
                     var tokens = reply.InputTokens + reply.OutputTokens;
                     await ledger.AddAsync(profile.Id, today, tokens, cancellationToken).ConfigureAwait(false);
                     await MaybeAlertAsync(profile, today, used + tokens, cancellationToken).ConfigureAwait(false);
 
-                    return (reply, profile);
+                    return (reply, profile, requested, chatOnly);
                 }
                 catch (ProviderException exception) when (IsTransient(exception.Kind) && attempt < limit)
                 {
@@ -101,6 +112,63 @@ public sealed class LlmRouter(
 
         throw new LlmUnavailableException(attempts);
     }
+
+    /// <summary>The picked profile goes first when there is one. The configured order follows, as the fallback.</summary>
+    private async Task<(IReadOnlyList<ModelProfile> Ordered, string? Requested)> OrderedProfilesAsync(CancellationToken cancellationToken)
+    {
+        var preferred = selection is null ? null : await selection.GetAsync(cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(preferred))
+        {
+            return (profiles, null);
+        }
+
+        var chosen = profiles.FirstOrDefault(profile => profile.Id == preferred) ?? DiscoveredProfile(preferred);
+        if (chosen is null)
+        {
+            return (profiles, preferred);
+        }
+
+        IReadOnlyList<ModelProfile> ordered = [chosen, .. profiles.Where(profile => profile.Id != preferred)];
+        return (ordered, preferred);
+    }
+
+    /// <summary>A provider model picked from the catalog gets a temporary profile, when its provider is configured.</summary>
+    private ModelProfile? DiscoveredProfile(string key)
+    {
+        if (!ModelKey.TryParse(key, out var providerId, out var modelId) || !providersById.ContainsKey(providerId))
+        {
+            return null;
+        }
+
+        return new ModelProfile(
+            key,
+            providerId,
+            modelId,
+            SupportsToolCalling: true,
+            ContextTokens: ModelKey.DiscoveredContextTokens,
+            DailyTokenBudget: ModelKey.DiscoveredDailyTokenBudget,
+            Enabled: true);
+    }
+
+    private async Task<bool> SupportsToolsAsync(ModelProfile profile, CancellationToken cancellationToken)
+    {
+        if (!profile.SupportsToolCalling)
+        {
+            return false;
+        }
+
+        if (capabilities is null)
+        {
+            return true;
+        }
+
+        // Only the provider can say for sure. When it cannot, the configured setting stands.
+        var answer = await capabilities.SupportsToolsAsync(profile.ProviderId, profile.Model, cancellationToken).ConfigureAwait(false);
+        return answer ?? true;
+    }
+
+    private static IReadOnlyList<ChatTurn> WithChatOnlyNote(IReadOnlyList<ChatTurn> turns) =>
+        [new ChatTurn("system", ChatOnlyNote), .. turns];
 
     private static bool IsTransient(ProviderFailureKind kind) =>
         kind is ProviderFailureKind.RateLimited or ProviderFailureKind.Unavailable;

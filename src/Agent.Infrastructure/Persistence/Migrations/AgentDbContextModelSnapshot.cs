@@ -228,6 +228,12 @@ namespace Agent.Infrastructure.Persistence.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<string>("Model")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ModelRequested")
+                        .HasColumnType("text");
+
                     b.Property<string>("Prompt")
                         .IsRequired()
                         .HasMaxLength(4000)

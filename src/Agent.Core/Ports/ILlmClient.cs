@@ -20,4 +20,13 @@ public interface ILlmClient
 }
 
 /// <summary>A conversation answer from the routed model, with the profile that produced it.</summary>
-public sealed record ModelAnswer(string? Text, IReadOnlyList<ModelToolCall> ToolCalls, long InputTokens, long OutputTokens, string ProfileId);
+/// ProfileId is the profile that actually answered; it can differ from RequestedProfileId (the picked model, or null for automatic) after a fallback.
+/// ChatOnly means the picked model cannot use tools, so the answer was given without them.
+public sealed record ModelAnswer(
+    string? Text,
+    IReadOnlyList<ModelToolCall> ToolCalls,
+    long InputTokens,
+    long OutputTokens,
+    string ProfileId,
+    string? RequestedProfileId = null,
+    bool ChatOnly = false);

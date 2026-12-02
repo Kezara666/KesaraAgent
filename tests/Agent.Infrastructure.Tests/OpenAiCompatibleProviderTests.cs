@@ -86,6 +86,25 @@ public sealed class OpenAiCompatibleProviderTests
         Assert.Contains("\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]", handler.LastRequestBody, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(null, 2048)]
+    [InlineData(8192, 8192)]
+    [InlineData(0, 2048)]
+    public async Task FR41RequestCarriesTheConfiguredAnswerLength(int? configured, int expected)
+    {
+        const string reply = """{"choices":[{"message":{"content":"ok"}}]}""";
+        var handler = new StubHandler(HttpStatusCode.OK, reply);
+        var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/v1/") };
+        var provider = configured is null
+            ? new OpenAiCompatibleProvider("p", http, KeyVariable)
+            : new OpenAiCompatibleProvider("p", http, KeyVariable, configured.Value);
+
+        await provider.CompleteAsync("the-model", "hi", CancellationToken.None);
+
+        Assert.NotNull(handler.LastRequestBody);
+        Assert.Contains($"\"max_tokens\":{expected}", handler.LastRequestBody, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task FR41ToolsAreSentInTheStandardFormat()
     {

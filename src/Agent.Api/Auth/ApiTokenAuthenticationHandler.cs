@@ -19,7 +19,8 @@ public sealed partial class ApiTokenAuthenticationHandler(
     ILoggerFactory loggerFactory,
     UrlEncoder encoder,
     IConfiguration configuration,
-    IApiTokenStore tokens)
+    IApiTokenStore tokens,
+    LoginSessions sessions)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, loggerFactory, encoder)
 {
     public const string SchemeName = "ApiToken";
@@ -45,6 +46,13 @@ public sealed partial class ApiTokenAuthenticationHandler(
                 Encoding.UTF8.GetBytes(bootstrap.Trim().ToLowerInvariant())))
         {
             return Success("bootstrap-admin", [ApiScopes.Read, ApiScopes.Act, ApiScopes.Admin]);
+        }
+
+        // A session from a username and password login. These are owner sessions, so they carry every scope.
+        var session = sessions.Find(presented);
+        if (session is not null)
+        {
+            return Success(session, [ApiScopes.Read, ApiScopes.Act, ApiScopes.Admin]);
         }
 
         var stored = await tokens.FindByHashAsync(presentedHash, Context.RequestAborted).ConfigureAwait(false);

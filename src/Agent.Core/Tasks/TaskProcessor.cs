@@ -37,6 +37,8 @@ public sealed class TaskProcessor(ITaskStore store, AgentLoop agent, TimeProvide
             {
                 Status = AgentTaskStatus.Done,
                 Result = text,
+                Model = run.ModelUsed,
+                ModelRequested = run.ModelRequested,
                 UpdatedAt = clock.GetUtcNow(),
             };
             await store.UpdateAsync(done, cancellationToken).ConfigureAwait(false);

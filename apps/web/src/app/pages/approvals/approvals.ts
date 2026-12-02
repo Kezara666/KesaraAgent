@@ -1,6 +1,6 @@
 import { DatePipe } from '@angular/common';
 import { Component, OnInit, inject, signal } from '@angular/core';
-import { ApprovalView, AgentApi, describeError } from '../../core/api';
+import { ApprovalView, AgentApi, describeError, heldArguments } from '../../core/api';
 
 @Component({
   selector: 'app-approvals',
@@ -23,6 +23,14 @@ import { ApprovalView, AgentApi, describeError } from '../../core/api';
               <span class="muted">expires {{ item.expiresAt | date: 'short' }}</span>
             </div>
             <p>Target: <code>{{ item.target }}</code></p>
+            @if (heldArguments(item).length > 0) {
+              <dl class="held-call">
+                @for (entry of heldArguments(item); track entry.key) {
+                  <dt>{{ entry.key }}</dt>
+                  <dd><pre>{{ entry.value }}</pre></dd>
+                }
+              </dl>
+            }
             <div class="row">
               <button type="button" (click)="decide(item.id, true)">Approve</button>
               <button type="button" class="secondary" (click)="decide(item.id, false)">Reject</button>
@@ -37,6 +45,7 @@ export class ApprovalsComponent implements OnInit {
   private readonly api = inject(AgentApi);
 
   readonly approvals = signal<ApprovalView[]>([]);
+  readonly heldArguments = heldArguments;
   readonly error = signal<string | null>(null);
 
   ngOnInit(): void {

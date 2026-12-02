@@ -33,4 +33,33 @@ public sealed class LocalWorkspaceFileSystemTests : IDisposable
         Assert.Contains("README.md", files);
         Assert.DoesNotContain("picture.png", files);
     }
+
+    [Fact]
+    public async Task DeleteRemovesATextFileButNotABinaryOne()
+    {
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "old.md"), "# old");
+        File.WriteAllBytes(Path.Combine(root, "picture.png"), [0x89, 0x50]);
+        var fileSystem = new LocalWorkspaceFileSystem(root);
+
+        await fileSystem.DeleteTextAsync("old.md", CancellationToken.None);
+
+        Assert.False(File.Exists(Path.Combine(root, "old.md")));
+        await Assert.ThrowsAnyAsync<Exception>(() => fileSystem.DeleteTextAsync("picture.png", CancellationToken.None));
+        Assert.True(File.Exists(Path.Combine(root, "picture.png")));
+    }
+
+    [Fact]
+    public async Task MoveNeverOverwritesTheDestination()
+    {
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "a.md"), "A");
+        File.WriteAllText(Path.Combine(root, "b.md"), "B");
+        var fileSystem = new LocalWorkspaceFileSystem(root);
+
+        await Assert.ThrowsAsync<IOException>(() => fileSystem.MoveTextAsync("a.md", "b.md", CancellationToken.None));
+
+        Assert.Equal("B", File.ReadAllText(Path.Combine(root, "b.md")));
+        Assert.True(File.Exists(Path.Combine(root, "a.md")));
+    }
 }

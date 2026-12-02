@@ -90,6 +90,8 @@ public sealed class EfTaskStore(IDbContextFactory<AgentDbContext> factory) : ITa
         CreatedAt = task.CreatedAt,
         UpdatedAt = task.UpdatedAt,
         ConversationId = task.ConversationId,
+        Model = task.Model,
+        ModelRequested = task.ModelRequested,
     };
 
     private static AgentTask ToTask(TaskRow row) => new(
@@ -101,5 +103,7 @@ public sealed class EfTaskStore(IDbContextFactory<AgentDbContext> factory) : ITa
         row.Error,
         row.CreatedAt,
         row.UpdatedAt,
-        row.ConversationId);
+        row.ConversationId,
+        row.Model,
+        row.ModelRequested);
 }

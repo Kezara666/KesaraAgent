@@ -10,6 +10,8 @@ namespace Agent.Core.Tasks;
 /// <param name="CreatedAt">When the task was accepted.</param>
 /// <param name="UpdatedAt">When the task last changed state.</param>
 /// <param name="ConversationId">The conversation this task belongs to. Earlier tasks in it are given to the model as context.</param>
+/// <param name="Model">The profile that wrote the result, once the task is done.</param>
+/// <param name="ModelRequested">The model the person picked when the task ran, or null for automatic.</param>
 public sealed record AgentTask(
     Guid Id,
     string Prompt,
@@ -19,4 +21,6 @@ public sealed record AgentTask(
     string? Error,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    Guid? ConversationId = null);
+    Guid? ConversationId = null,
+    string? Model = null,
+    string? ModelRequested = null);

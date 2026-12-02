@@ -12,8 +12,21 @@ namespace Agent.Infrastructure.Llm;
 /// The key is read at call time and never stored, logged, or returned. Tools are offered in the standard
 /// <c>tools</c> format, and tool calls come back as <c>tool_calls</c>.
 /// </summary>
-public sealed class OpenAiCompatibleProvider(string providerId, HttpClient http, string apiKeyVariable) : IModelProvider
+public sealed class OpenAiCompatibleProvider(
+    string providerId,
+    HttpClient http,
+    string apiKeyVariable,
+    int maxOutputTokens = OpenAiCompatibleProvider.DefaultMaxOutputTokens) : IModelProvider
 {
+    /// <summary>
+    /// Default upper bound on the answer length. Without one, some providers reserve credit for a very long answer and
+    /// refuse the call (HTTP 402) when the account cannot cover that reservation. Local models that think before they
+    /// answer need a higher bound, set per provider.
+    /// </summary>
+    public const int DefaultMaxOutputTokens = 2048;
+
+    private readonly int maxTokens = maxOutputTokens > 0 ? maxOutputTokens : DefaultMaxOutputTokens;
+
     public string ProviderId { get; } = providerId;
 
     public async Task<ProviderReply> CompleteAsync(string model, string prompt, CancellationToken cancellationToken)
@@ -28,8 +41,9 @@ public sealed class OpenAiCompatibleProvider(string providerId, HttpClient http,
         IReadOnlyList<ModelTool> tools,
         CancellationToken cancellationToken)
     {
-        var apiKey = Environment.GetEnvironmentVariable(apiKeyVariable);
-        if (string.IsNullOrWhiteSpace(apiKey))
+        // A provider with no key variable (for example a local or tunnelled Ollama server) is called without credentials.
+        var apiKey = string.IsNullOrEmpty(apiKeyVariable) ? null : Environment.GetEnvironmentVariable(apiKeyVariable);
+        if (!string.IsNullOrEmpty(apiKeyVariable) && string.IsNullOrWhiteSpace(apiKey))
         {
             throw new ProviderException(ProviderFailureKind.Rejected, $"Environment variable {apiKeyVariable} is not set.");
         }
@@ -38,13 +52,17 @@ public sealed class OpenAiCompatibleProvider(string providerId, HttpClient http,
             model,
             turns.Select(ToWire).ToList(),
             tools.Count == 0 ? null : tools.Select(ToWireTool).ToList(),
-            tools.Count == 0 ? null : "auto");
+            tools.Count == 0 ? null : "auto",
+            maxTokens);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "chat/completions")
         {
             Content = JsonContent.Create(body),
         };
-        request.Headers.Authorization = new("Bearer", apiKey);
+        if (apiKey is not null)
+        {
+            request.Headers.Authorization = new("Bearer", apiKey);
+        }
 
         HttpResponseMessage response;
         try
@@ -147,7 +165,8 @@ public sealed class OpenAiCompatibleProvider(string providerId, HttpClient http,
         [property: JsonPropertyName("model")] string Model,
         [property: JsonPropertyName("messages")] IReadOnlyList<WireMessage> Messages,
         [property: JsonPropertyName("tools"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WireTool>? Tools,
-        [property: JsonPropertyName("tool_choice"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ToolChoice);
+        [property: JsonPropertyName("tool_choice"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ToolChoice,
+        [property: JsonPropertyName("max_tokens")] int MaxTokens);
 
     public sealed record WireMessage(
         [property: JsonPropertyName("role")] string Role,

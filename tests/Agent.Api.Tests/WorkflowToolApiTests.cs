@@ -79,6 +79,11 @@ public sealed class WorkflowToolApiTests(ApiFactory factory) : IClassFixture<Api
         Assert.Equal(JsonValueKind.Array, body.ValueKind);
         var names = body.EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToList();
         Assert.Contains("workspace_read", names);
+        Assert.Contains("workspace_delete", names);
+        Assert.Contains("workspace_move", names);
+        Assert.Contains("time_now", names);
+        Assert.Contains("web_fetch", names);
+        Assert.Contains("shell_run", names);
         Assert.Contains("workspace_edit", names);
     }
 

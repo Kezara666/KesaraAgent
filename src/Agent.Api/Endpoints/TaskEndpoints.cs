@@ -107,7 +107,9 @@ public sealed record TaskResponse(
     string? Error,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    Guid? ConversationId = null)
+    Guid? ConversationId = null,
+    string? Model = null,
+    string? ModelRequested = null)
 {
     public static TaskResponse From(AgentTask task) => new(
         task.Id,
@@ -117,5 +119,7 @@ public sealed record TaskResponse(
         task.Error,
         task.CreatedAt,
         task.UpdatedAt,
-        task.ConversationId);
+        task.ConversationId,
+        task.Model,
+        task.ModelRequested);
 }

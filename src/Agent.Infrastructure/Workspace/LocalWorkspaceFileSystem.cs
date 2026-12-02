@@ -59,6 +59,40 @@ public sealed class LocalWorkspaceFileSystem : IWorkspaceFileSystem
         await File.WriteAllTextAsync(fullPath, content, cancellationToken).ConfigureAwait(false);
     }
 
+    public Task DeleteTextAsync(string relativePath, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var fullPath = ResolveTextFile(relativePath);
+        if (!File.Exists(fullPath))
+        {
+            throw new FileNotFoundException("Only existing text files can be deleted.", relativePath);
+        }
+
+        File.Delete(fullPath);
+        return Task.CompletedTask;
+    }
+
+    public Task MoveTextAsync(string fromRelativePath, string toRelativePath, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var fromPath = ResolveTextFile(fromRelativePath);
+        var toPath = ResolveTextFile(toRelativePath);
+
+        if (!File.Exists(fromPath))
+        {
+            throw new FileNotFoundException("Only existing text files can be moved.", fromRelativePath);
+        }
+
+        if (File.Exists(toPath))
+        {
+            throw new IOException("The destination already exists.");
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(toPath)!);
+        File.Move(fromPath, toPath);
+        return Task.CompletedTask;
+    }
+
     public Task<IReadOnlyList<string>> ListTextFilesAsync(CancellationToken cancellationToken)
     {
         var results = new List<string>();
@@ -99,6 +133,18 @@ public sealed class LocalWorkspaceFileSystem : IWorkspaceFileSystem
 
         results.Sort(StringComparer.Ordinal);
         return Task.FromResult<IReadOnlyList<string>>(results);
+    }
+
+    /// <summary>Like <see cref="ResolveSafe"/>, and also limits the path to known text file types.</summary>
+    private string ResolveTextFile(string relativePath)
+    {
+        var fullPath = ResolveSafe(relativePath);
+        if (!TextExtensions.Contains(Path.GetExtension(fullPath)))
+        {
+            throw new ArgumentException("Only text files can be deleted or moved.", nameof(relativePath));
+        }
+
+        return fullPath;
     }
 
     private string ResolveSafe(string relativePath)

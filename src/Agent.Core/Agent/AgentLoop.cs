@@ -11,7 +11,13 @@ using Agent.Core.Workflows;
 namespace Agent.Core.Agent;
 
 /// <summary>The outcome of one agent run: the final answer, how many model steps ran, and any approvals still waiting.</summary>
-public sealed record AgentRunResult(string Text, int Steps, IReadOnlyList<Guid> PendingApprovals);
+/// ModelUsed is the profile that wrote the final answer. ModelRequested is the picked model for this run, or null for automatic.
+public sealed record AgentRunResult(
+    string Text,
+    int Steps,
+    IReadOnlyList<Guid> PendingApprovals,
+    string? ModelUsed = null,
+    string? ModelRequested = null);
 
 /// <summary>
 /// The agent loop. The model proposes tool calls, the agent checks each one against the registry, runs read-only tools,
@@ -31,6 +37,12 @@ public sealed class AgentLoop(
     public const string ApprovalKind = "agent.tool";
 
     private const int MaxToolOutputCharacters = 8000;
+
+    private const string HeldSummaryPrompt =
+        "Your proposed change is waiting for a person to approve it, so do not propose it again. "
+        + "In a few sentences, say what you proposed and what you will do once it is approved.";
+
+    private const string HeldFallbackText = "I proposed a change. It runs only after you approve it.";
     private static readonly TimeSpan ApprovalLifetime = TimeSpan.FromHours(24);
 
     private const string SystemPrompt =
@@ -59,27 +71,56 @@ public sealed class AgentLoop(
         turns.AddRange(history ?? []);
         turns.Add(new ChatTurn("user", prompt));
         var pending = new List<Guid>();
+        ModelAnswer? lastAnswer = null;
 
         for (var step = 1; step <= MaxSteps; step++)
         {
             var answer = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+            lastAnswer = answer;
             if (answer.ToolCalls.Count == 0)
             {
-                return new AgentRunResult(answer.Text ?? string.Empty, step, pending);
+                return new AgentRunResult(answer.Text ?? string.Empty, step, pending, answer.ProfileId, answer.RequestedProfileId);
             }
 
             turns.Add(new ChatTurn("assistant", answer.Text, answer.ToolCalls));
+            var heldBefore = pending.Count;
             foreach (var call in answer.ToolCalls)
             {
                 var result = await ExecuteAsync(call, actor, runId, traceId, pending, conversationId, cancellationToken).ConfigureAwait(false);
                 turns.Add(new ChatTurn("tool", result, ToolCallId: call.Id));
+            }
+
+            if (pending.Count > heldBefore)
+            {
+                // Something now waits for a person. Nothing more can happen until they decide, and a model that keeps
+                // calling tools here only proposes the same change again. Ask once for a text answer and stop.
+                return await SummarizeHeldAsync(turns, tools, step, pending, cancellationToken).ConfigureAwait(false);
             }
         }
 
         return new AgentRunResult(
             "I stopped after the step limit. Ask again with a narrower request.",
             MaxSteps,
-            pending);
+            pending,
+            lastAnswer?.ProfileId,
+            lastAnswer?.RequestedProfileId);
+    }
+
+    /// <summary>
+    /// One last model turn after a call was held. The tools stay in the request, because some providers refuse a
+    /// conversation with tool results but no tool definitions. Any tool call in this answer is ignored.
+    /// </summary>
+    private async Task<AgentRunResult> SummarizeHeldAsync(
+        List<ChatTurn> turns,
+        IReadOnlyList<ModelTool> tools,
+        int step,
+        IReadOnlyList<Guid> pending,
+        CancellationToken cancellationToken)
+    {
+        turns.Add(new ChatTurn("user", HeldSummaryPrompt));
+        var answer = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+        var text = string.IsNullOrWhiteSpace(answer.Text) ? HeldFallbackText : answer.Text;
+        return new AgentRunResult(text, step + 1, pending, answer.ProfileId, answer.RequestedProfileId);
     }
 
     private async Task<string> ExecuteAsync(

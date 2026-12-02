@@ -48,6 +48,28 @@ public sealed class WorkspaceService(IWorkspaceFileSystem files, IWorkspaceCheck
         return relativePath;
     }
 
+    /// <summary>Deletes a file. A checkpoint is taken first, so the deletion can be undone.</summary>
+    public async Task<string?> DeleteAsync(string relativePath, CancellationToken cancellationToken)
+    {
+        var checkpointId = checkpoints is null
+            ? null
+            : await checkpoints.CreateAsync($"before delete of {relativePath}", cancellationToken).ConfigureAwait(false);
+
+        await files.DeleteTextAsync(relativePath, cancellationToken).ConfigureAwait(false);
+        return checkpointId;
+    }
+
+    /// <summary>Moves a file to a new path. A checkpoint is taken first, so the move can be undone.</summary>
+    public async Task<string?> MoveAsync(string fromRelativePath, string toRelativePath, CancellationToken cancellationToken)
+    {
+        var checkpointId = checkpoints is null
+            ? null
+            : await checkpoints.CreateAsync($"before move of {fromRelativePath} to {toRelativePath}", cancellationToken).ConfigureAwait(false);
+
+        await files.MoveTextAsync(fromRelativePath, toRelativePath, cancellationToken).ConfigureAwait(false);
+        return checkpointId;
+    }
+
     /// <summary>Applies one search-and-replace edit and returns the diff of what changed.</summary>
     public async Task<EditResult> EditAsync(string relativePath, string search, string replace, CancellationToken cancellationToken)
     {

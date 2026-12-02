@@ -14,6 +14,8 @@ public sealed class WorkspaceToolProvider(WorkspaceService workspace) : IToolPro
     public const string EditName = "workspace_edit";
     public const string CreateName = "workspace_create";
     public const string ListName = "workspace_list";
+    public const string DeleteName = "workspace_delete";
+    public const string MoveName = "workspace_move";
 
     private const int MaxOutputCharacters = 8000;
     private const int MaxSearchHits = 20;
@@ -25,6 +27,8 @@ public sealed class WorkspaceToolProvider(WorkspaceService workspace) : IToolPro
         new(SearchName, SideEffect.ReadOnly, ["query"], "Find lines that contain the text in workspace files. Returns file, line, and text."),
         new(EditName, SideEffect.Write, ["path", "search", "replace"], "Replace one exact, unique piece of text in a workspace file. Requires approval."),
         new(CreateName, SideEffect.Write, ["path", "content"], "Create a new text file in the workspace. Never overwrites a file. Requires approval."),
+        new(DeleteName, SideEffect.Write, ["path"], "Delete an existing text file in the workspace. A checkpoint is taken first. Requires approval."),
+        new(MoveName, SideEffect.Write, ["from", "to"], "Move or rename a text file in the workspace. Never overwrites the destination. A checkpoint is taken first. Requires approval."),
     ];
 
     public ToolDescriptor? Find(string name) => Tools.FirstOrDefault(tool => tool.Name == name);
@@ -73,6 +77,20 @@ public sealed class WorkspaceToolProvider(WorkspaceService workspace) : IToolPro
                     return "Created " + created + ".";
                 }
 
+            case DeleteName:
+                {
+                    var checkpoint = await workspace.DeleteAsync(Required(inputs, "path"), cancellationToken).ConfigureAwait(false);
+                    return "Deleted " + Required(inputs, "path") + "." + CheckpointNote(checkpoint);
+                }
+
+            case MoveName:
+                {
+                    var from = Required(inputs, "from");
+                    var to = Required(inputs, "to");
+                    var checkpoint = await workspace.MoveAsync(from, to, cancellationToken).ConfigureAwait(false);
+                    return $"Moved {from} to {to}." + CheckpointNote(checkpoint);
+                }
+
             default:
                 throw new InvalidOperationException("The tool is not available.");
         }
@@ -82,6 +100,9 @@ public sealed class WorkspaceToolProvider(WorkspaceService workspace) : IToolPro
         inputs.TryGetValue(key, out var value) && !string.IsNullOrEmpty(value)
             ? value
             : throw new ArgumentException($"Missing input: {key}.");
+
+    private static string CheckpointNote(string? checkpointId) =>
+        checkpointId is null ? string.Empty : $" Checkpoint: {checkpointId}.";
 
     private static string Truncate(string text) =>
         text.Length <= MaxOutputCharacters ? text : text[..MaxOutputCharacters] + "\n[truncated]";

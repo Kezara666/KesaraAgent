@@ -22,8 +22,6 @@ namespace Agent.Infrastructure;
 
 public static class ServiceCollectionExtensions
 {
-    private static readonly TimeSpan ProviderTimeout = TimeSpan.FromSeconds(60);
-
     /// <summary>
     /// Registers the core services with their adapters: SQLite, in-process queue, local workspace,
     /// process shell, and the LLM router over the configured providers and profiles.
@@ -34,7 +32,8 @@ public static class ServiceCollectionExtensions
         string workspaceRoot,
         IReadOnlyList<ProviderOptions> providerOptions,
         IReadOnlyList<ModelProfileOptions> profileOptions,
-        string toolsRoot = "tools")
+        string toolsRoot = "tools",
+        string modelSelectionPath = "data/model-selection.json")
     {
         services.AddDbContextFactory<AgentDbContext>(options =>
         {
@@ -55,12 +54,33 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<TaskProcessor>();
 
         services.AddSingleton<IUsageLedger, EfUsageLedger>();
+        // The profiles are built once. The router, the model picker API, and the chat header all read this list.
+        var profiles = BuildProfiles(profileOptions);
+        services.AddSingleton<IReadOnlyList<ModelProfile>>(profiles);
+        services.AddSingleton<IModelSelection>(new FileModelSelection(modelSelectionPath));
+        services.AddSingleton<IModelCapabilities>(_ => new OllamaModelCapabilities(
+            providerOptions,
+            option => new HttpClient
+            {
+                BaseAddress = new Uri(OllamaRoot(option.BaseUrl) + "/", UriKind.Absolute),
+                Timeout = TimeSpan.FromSeconds(15),
+            }));
+        services.AddSingleton<IModelCatalog>(serviceProvider => new OpenAiModelCatalog(
+            providerOptions,
+            option => new HttpClient
+            {
+                BaseAddress = new Uri(option.BaseUrl.TrimEnd('/') + "/", UriKind.Absolute),
+                Timeout = TimeSpan.FromSeconds(15),
+            },
+            serviceProvider.GetRequiredService<TimeProvider>()));
         services.AddSingleton<ILlmClient>(serviceProvider => new LlmRouter(
-            BuildProfiles(profileOptions),
+            profiles,
             BuildProviders(providerOptions),
             serviceProvider.GetRequiredService<IUsageLedger>(),
             serviceProvider.GetRequiredService<TimeProvider>(),
-            serviceProvider.GetService<IQuotaAlerts>()));
+            serviceProvider.GetService<IQuotaAlerts>(),
+            selection: serviceProvider.GetRequiredService<IModelSelection>(),
+            capabilities: serviceProvider.GetRequiredService<IModelCapabilities>()));
 
         services.AddSingleton<IWorkspaceFileSystem>(_ => new LocalWorkspaceFileSystem(workspaceRoot));
         services.AddSingleton<IWorkspaceCheckpoints>(_ => new GitWorkspaceCheckpoints(Path.GetFullPath(workspaceRoot)));
@@ -81,6 +101,13 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IToolGenerator, LlmToolGenerator>();
 
         return services;
+    }
+
+    /// <summary>The server address without the OpenAI-compatible /v1 suffix. Ollama's own API (/api/show) lives there.</summary>
+    private static string OllamaRoot(string baseUrl)
+    {
+        var trimmed = baseUrl.TrimEnd('/');
+        return trimmed.EndsWith("/v1", StringComparison.Ordinal) ? trimmed[..^3] : trimmed;
     }
 
     /// <summary>Configured profiles in order, with the offline profile always last so the system never stops.</summary>
@@ -115,12 +142,29 @@ public static class ServiceCollectionExtensions
 
         foreach (var option in options)
         {
+            if (option.Kind == "gradio")
+            {
+                var space = new HttpClient
+                {
+                    BaseAddress = new Uri(option.BaseUrl.TrimEnd('/') + "/", UriKind.Absolute),
+                    Timeout = option.ResolveTimeout(),
+                };
+                providers.Add(new GradioChatProvider(option.Id, space, option.ApiKeyVariable));
+                continue;
+            }
+
             var http = new HttpClient
             {
                 BaseAddress = new Uri(option.BaseUrl.TrimEnd('/') + "/", UriKind.Absolute),
-                Timeout = ProviderTimeout,
+                Timeout = option.ResolveTimeout(),
             };
-            providers.Add(new OpenAiCompatibleProvider(option.Id, http, option.ApiKeyVariable));
+            // Free ngrok tunnels answer API calls with an HTML warning page unless this header is sent.
+            http.DefaultRequestHeaders.TryAddWithoutValidation("ngrok-skip-browser-warning", "true");
+            providers.Add(new OpenAiCompatibleProvider(
+                option.Id,
+                http,
+                option.ApiKeyVariable,
+                option.MaxOutputTokens ?? OpenAiCompatibleProvider.DefaultMaxOutputTokens));
         }
 
         return providers;

@@ -1,18 +1,26 @@
 @if (auth.isSignedIn()) {
   <div class="app-shell">
-    <aside class="sidebar">
+    @if (navOpen()) {
+      <div class="scrim" (click)="navOpen.set(false)"></div>
+    }
+    <aside class="sidebar" [class.open]="navOpen()">
       <div class="brand">Kesara Agent</div>
       <nav aria-label="Main">
-        <a routerLink="/tasks" routerLinkActive="active">Chat</a>
-        <a routerLink="/approvals" routerLinkActive="active">Approvals</a>
-        <a routerLink="/schedules" routerLinkActive="active">Schedules</a>
-        <a routerLink="/workspace" routerLinkActive="active">Workspace</a>
-        <a routerLink="/tools" routerLinkActive="active">Tools</a>
-        <a routerLink="/audit" routerLinkActive="active">Audit</a>
+        <a routerLink="/tasks" routerLinkActive="active" (click)="navOpen.set(false)">Chat</a>
+        <a routerLink="/approvals" routerLinkActive="active" (click)="navOpen.set(false)">Approvals</a>
+        <a routerLink="/schedules" routerLinkActive="active" (click)="navOpen.set(false)">Schedules</a>
+        <a routerLink="/workspace" routerLinkActive="active" (click)="navOpen.set(false)">Workspace</a>
+        <a routerLink="/tools" routerLinkActive="active" (click)="navOpen.set(false)">Tools</a>
+        <a routerLink="/audit" routerLinkActive="active" (click)="navOpen.set(false)">Audit</a>
+        <a routerLink="/live" routerLinkActive="active" (click)="navOpen.set(false)">Live voice</a>
       </nav>
       <button type="button" class="secondary signout" (click)="signOut()">Sign out</button>
     </aside>
     <main>
+      <header class="mobile-topbar">
+        <button type="button" class="icon-button" (click)="navOpen.set(true)" aria-label="Open menu">☰</button>
+        <span class="brand-small">Kesara Agent</span>
+      </header>
       <router-outlet />
     </main>
   </div>

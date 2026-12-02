@@ -5,7 +5,7 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { AuthStore } from './auth';
 import { authInterceptor } from './auth.interceptor';
 import { AgentApi, describeError } from './api';
-import { detectSpeech, createRecognizer, speak } from './speech';
+import { cancelSpeech, createRecognizer, detectSpeech, speak, speakAndWait } from './speech';
 
 describe('AuthStore', () => {
   beforeEach(() => {
@@ -177,5 +177,39 @@ describe('speech', () => {
 
     expect(speak('done', scope)).toBe(true);
     expect(synth.speak).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves voice-mode speech when the utterance ends', async () => {
+    const utterances: Array<{ onend: (() => void) | null; onerror: (() => void) | null }> = [];
+    const scope = {
+      speechSynthesis: {
+        speak: vi.fn((utterance: (typeof utterances)[number]) => {
+          utterances.push(utterance);
+        }),
+        cancel: vi.fn(),
+      },
+      SpeechSynthesisUtterance: class {
+        onend: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(public text: string) {}
+      },
+    };
+
+    const finished = speakAndWait('hello', scope);
+    utterances[0].onend?.();
+
+    expect(await finished).toBe(true);
+  });
+
+  it('reports voice-mode speech as unavailable without the browser API', async () => {
+    expect(await speakAndWait('hello', {})).toBe(false);
+  });
+
+  it('cancels speech in progress', () => {
+    const synth = { speak: vi.fn(), cancel: vi.fn() };
+
+    cancelSpeech({ speechSynthesis: synth });
+
+    expect(synth.cancel).toHaveBeenCalledTimes(1);
   });
 });
