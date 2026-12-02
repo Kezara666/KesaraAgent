@@ -1,4 +1,5 @@
 using Agent.Core.Agent;
+using Agent.Core.Llm;
 using Agent.Core.Ports;
 using Agent.Core.Tasks;
 using Agent.Core.Tests.Fakes;
@@ -48,6 +49,25 @@ public sealed class TaskProcessorTests
         Assert.Equal(AgentTaskStatus.Failed, finished.Status);
         Assert.Equal(nameof(InvalidOperationException), finished.Error);
         Assert.DoesNotContain("secret-token-abc123", finished.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR44AnAnswerFromTheOfflineFallbackMarksTheTaskFailedNotDone()
+    {
+        var store = new InMemoryTaskStore();
+        var clock = new FakeClock(Start);
+        var service = new TaskService(store, new InMemoryTaskDispatcher(), clock);
+        var processor = Processor(store, new ScriptedLlmClient(_ => "[offline] No model could answer.", LlmRouter.OfflineProfileId), clock);
+
+        var submitted = await service.SubmitAsync("write roman.py", idempotencyKey: null, CancellationToken.None);
+        await processor.ProcessAsync(submitted.Task.Id, CancellationToken.None);
+
+        var finished = await service.GetAsync(submitted.Task.Id, CancellationToken.None);
+        Assert.NotNull(finished);
+        Assert.Equal(AgentTaskStatus.Failed, finished.Status);
+        Assert.Equal(TaskProcessor.NoModelAnsweredError, finished.Error);
+        Assert.Equal("[offline] No model could answer.", finished.Result);
+        Assert.Equal(LlmRouter.OfflineProfileId, finished.Model);
     }
 
     [Fact]

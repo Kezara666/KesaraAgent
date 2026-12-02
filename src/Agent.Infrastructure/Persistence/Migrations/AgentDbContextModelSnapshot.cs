@@ -214,8 +214,20 @@ namespace Agent.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Activity")
+                        .HasColumnType("text");
+
                     b.Property<bool>("AutoApprove")
                         .HasColumnType("boolean");
+
+                    b.Property<int?>("ContextLimit")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("ContextTrimmed")
+                        .HasColumnType("boolean");
+
+                    b.Property<long?>("ContextUsed")
+                        .HasColumnType("bigint");
 
                     b.Property<Guid?>("ConversationId")
                         .HasColumnType("uuid");

@@ -28,4 +28,13 @@ public sealed class TaskRow
     public bool AutoApprove { get; set; }
 
     public bool RealMachine { get; set; }
+
+    /// <summary>The agent's steps as JSON: a list of objects with kind and text.</summary>
+    public string? Activity { get; set; }
+
+    public long? ContextUsed { get; set; }
+
+    public int? ContextLimit { get; set; }
+
+    public bool ContextTrimmed { get; set; }
 }

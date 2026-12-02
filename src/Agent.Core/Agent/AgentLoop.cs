@@ -13,12 +13,15 @@ namespace Agent.Core.Agent;
 
 /// <summary>The outcome of one agent run: the final answer, how many model steps ran, and any approvals still waiting.</summary>
 /// ModelUsed is the profile that wrote the final answer. ModelRequested is the picked model for this run, or null for automatic.
+/// Activity is what the agent thought and did, step by step. Context is how full the model's context was on the last call.
 public sealed record AgentRunResult(
     string Text,
     int Steps,
     IReadOnlyList<Guid> PendingApprovals,
     string? ModelUsed = null,
-    string? ModelRequested = null);
+    string? ModelRequested = null,
+    IReadOnlyList<AgentStep>? Activity = null,
+    ContextUse? Context = null);
 
 /// <summary>
 /// The agent loop. The model proposes tool calls, the agent checks each one against the registry, runs read-only tools,
@@ -75,7 +78,8 @@ public sealed class AgentLoop(
     /// Runs the loop for one request. With <paramref name="autoApprove"/>, calls that change data run without being held
     /// and the step limit is <see cref="AutoMaxSteps"/>; otherwise they are held for a person and the limit is
     /// <see cref="MaxSteps"/>. With <paramref name="realMachine"/>, commands run on the host computer instead of the
-    /// sandbox (<see cref="RunLocation"/>).
+    /// sandbox (<see cref="RunLocation"/>). <paramref name="onProgress"/>, when given, receives a snapshot of the steps
+    /// after every model answer and every tool call, so a person can watch the run.
     /// </summary>
     public async Task<AgentRunResult> RunAsync(
         string prompt,
@@ -86,7 +90,8 @@ public sealed class AgentLoop(
         IReadOnlyList<ChatTurn>? history = null,
         Guid? conversationId = null,
         bool autoApprove = false,
-        bool realMachine = false)
+        bool realMachine = false,
+        Func<AgentProgress, CancellationToken, Task>? onProgress = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
 
@@ -104,62 +109,69 @@ public sealed class AgentLoop(
         turns.Add(new ChatTurn("user", prompt));
         var pending = new List<Guid>();
         var stepLimit = autoApprove ? AutoMaxSteps : MaxSteps;
+        var activity = new AgentActivity();
+
+        async Task ReportAsync()
+        {
+            if (onProgress is not null)
+            {
+                await onProgress(activity.Snapshot(), cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        AgentRunResult Finish(string text, int steps, ModelAnswer answer) =>
+            new(text, steps, pending, answer.ProfileId, answer.RequestedProfileId, activity.Snapshot().Steps, activity.Context);
 
         for (var step = 1; step <= stepLimit; step++)
         {
             var answer = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+
+            // Text beside tool calls is the model talking while it works. A final answer is shown as the result instead.
+            activity.AddAnswer(answer, includeText: answer.ToolCalls.Count > 0);
+            await ReportAsync().ConfigureAwait(false);
             if (answer.ToolCalls.Count == 0)
             {
-                return new AgentRunResult(answer.Text ?? string.Empty, step, pending, answer.ProfileId, answer.RequestedProfileId);
+                return Finish(answer.Text ?? string.Empty, step, answer);
             }
 
             turns.Add(new ChatTurn("assistant", answer.Text, answer.ToolCalls));
             var heldBefore = pending.Count;
             foreach (var call in answer.ToolCalls)
             {
-                var result = await ExecuteAsync(call, actor, runId, traceId, pending, conversationId, autoApprove, realMachine, cancellationToken)
+                var outcome = await ExecuteAsync(call, actor, runId, traceId, pending, conversationId, autoApprove, realMachine, cancellationToken)
                     .ConfigureAwait(false);
-                turns.Add(new ChatTurn("tool", result, ToolCallId: call.Id));
+                turns.Add(new ChatTurn("tool", outcome.Output, ToolCallId: call.Id));
+                activity.AddTool(call, outcome.Status);
+                await ReportAsync().ConfigureAwait(false);
             }
 
             if (pending.Count > heldBefore)
             {
                 // Something now waits for a person. Nothing more can happen until they decide, and a model that keeps
                 // calling tools here only proposes the same change again. Ask once for a text answer and stop.
-                return await SummarizeHeldAsync(turns, tools, step, pending, cancellationToken).ConfigureAwait(false);
+                // The tools stay in the request, because some providers refuse a conversation with tool results but no
+                // tool definitions. Any tool call in this answer is ignored.
+                turns.Add(new ChatTurn("user", HeldSummaryPrompt));
+                var held = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+                activity.AddAnswer(held, includeText: false);
+                await ReportAsync().ConfigureAwait(false);
+                return Finish(string.IsNullOrWhiteSpace(held.Text) ? HeldFallbackText : held.Text, step + 1, held);
             }
         }
 
         // The work may be done or half done. One more turn, without running tools, lets the model say which.
         turns.Add(new ChatTurn("user", StepLimitSummaryPrompt));
         var summary = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+        activity.AddAnswer(summary, includeText: false);
+        await ReportAsync().ConfigureAwait(false);
         var text = string.IsNullOrWhiteSpace(summary.Text) ? StepLimitFallbackText : StepLimitPrefix + " " + summary.Text.Trim();
-        return new AgentRunResult(
-            text,
-            stepLimit,
-            pending,
-            summary.ProfileId,
-            summary.RequestedProfileId);
+        return Finish(text, stepLimit, summary);
     }
 
-    /// <summary>
-    /// One last model turn after a call was held. The tools stay in the request, because some providers refuse a
-    /// conversation with tool results but no tool definitions. Any tool call in this answer is ignored.
-    /// </summary>
-    private async Task<AgentRunResult> SummarizeHeldAsync(
-        List<ChatTurn> turns,
-        IReadOnlyList<ModelTool> tools,
-        int step,
-        IReadOnlyList<Guid> pending,
-        CancellationToken cancellationToken)
-    {
-        turns.Add(new ChatTurn("user", HeldSummaryPrompt));
-        var answer = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
-        var text = string.IsNullOrWhiteSpace(answer.Text) ? HeldFallbackText : answer.Text;
-        return new AgentRunResult(text, step + 1, pending, answer.ProfileId, answer.RequestedProfileId);
-    }
+    /// <summary>What a tool call returned to the model, and a short status for the activity list.</summary>
+    private sealed record ToolOutcome(string Output, string Status);
 
-    private async Task<string> ExecuteAsync(
+    private async Task<ToolOutcome> ExecuteAsync(
         ModelToolCall call,
         string actor,
         string runId,
@@ -174,13 +186,15 @@ public sealed class AgentLoop(
         if (descriptor is null)
         {
             await AuditAsync(actor, "agent.tool.refused", call.Name, "Unknown tool", traceId, cancellationToken).ConfigureAwait(false);
-            return $"Error: the tool '{call.Name}' does not exist.";
+            return new ToolOutcome($"Error: the tool '{call.Name}' does not exist.", "refused: no such tool");
         }
 
         var missing = descriptor.RequiredInputs.Where(input => !call.Arguments.ContainsKey(input)).ToList();
         if (missing.Count > 0)
         {
-            return $"Error: missing inputs for '{call.Name}': {string.Join(", ", missing)}.";
+            return new ToolOutcome(
+                $"Error: missing inputs for '{call.Name}': {string.Join(", ", missing)}.",
+                $"refused: missing {string.Join(", ", missing)}");
         }
 
         var changesData = descriptor.SideEffect != SideEffect.ReadOnly;
@@ -202,7 +216,9 @@ public sealed class AgentLoop(
             await approvals.AddAsync(request, cancellationToken).ConfigureAwait(false);
             await AuditAsync(actor, "agent.tool.held", call.Name, "Pending", traceId, cancellationToken).ConfigureAwait(false);
             pending.Add(request.Id);
-            return $"The tool '{call.Name}' changes data, so it was not run. Approval request {request.Id} is waiting for a person.";
+            return new ToolOutcome(
+                $"The tool '{call.Name}' changes data, so it was not run. Approval request {request.Id} is waiting for a person.",
+                "waiting for approval");
         }
 
         // In auto mode a call that changes data is approved by the person's standing choice. The audit entry says so.
@@ -211,13 +227,15 @@ public sealed class AgentLoop(
         {
             var output = await invoker.InvokeAsync(call.Name, call.Arguments, $"{runId}:{call.Id}", cancellationToken).ConfigureAwait(false);
             await AuditAsync(actor, action, call.Name, "Executed", traceId, cancellationToken).ConfigureAwait(false);
-            return output.Length <= MaxToolOutputCharacters ? output : output[..MaxToolOutputCharacters] + "\n[truncated]";
+            var shown = output.Length <= MaxToolOutputCharacters ? output : output[..MaxToolOutputCharacters] + "\n[truncated]";
+            return new ToolOutcome(shown, "done");
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // Record the exception type only. Messages can carry file contents or secrets.
             await AuditAsync(actor, action, call.Name, "Failed: " + exception.GetType().Name, traceId, cancellationToken).ConfigureAwait(false);
-            return ToolErrorText.For(exception);
+            var reason = ToolErrorText.For(exception);
+            return new ToolOutcome(reason, "failed: " + reason);
         }
     }
 

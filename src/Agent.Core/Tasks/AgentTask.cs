@@ -1,3 +1,5 @@
+using Agent.Core.Agent;
+
 namespace Agent.Core.Tasks;
 
 /// <summary>A unit of work submitted by a client and processed by the agent.</summary>
@@ -14,6 +16,8 @@ namespace Agent.Core.Tasks;
 /// <param name="ModelRequested">The model the person picked when the task ran, or null for automatic.</param>
 /// <param name="AutoApprove">True when the person turned on auto mode: tool calls that change data run without a separate approval.</param>
 /// <param name="RealMachine">True when commands run on the host computer instead of the sandbox.</param>
+/// <param name="Activity">What the agent thought and did, step by step. Updated while the task runs.</param>
+/// <param name="Context">How full the model's context was on its latest call, or null before the first call.</param>
 public sealed record AgentTask(
     Guid Id,
     string Prompt,
@@ -27,4 +31,6 @@ public sealed record AgentTask(
     string? Model = null,
     string? ModelRequested = null,
     bool AutoApprove = false,
-    bool RealMachine = false);
+    bool RealMachine = false,
+    IReadOnlyList<AgentStep>? Activity = null,
+    ContextUse? Context = null);

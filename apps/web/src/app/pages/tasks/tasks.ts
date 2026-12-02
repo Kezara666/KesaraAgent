@@ -6,7 +6,18 @@ import { Router, RouterLink } from '@angular/router';
 import { AuthStore } from '../../core/auth';
 import { interval, switchMap, startWith } from 'rxjs';
 import { renderMarkdown } from '../../core/markdown';
-import { AgentApi, ApprovalView, ModelView, TaskView, describeError, heldArguments } from '../../core/api';
+import {
+  AgentApi,
+  ApprovalView,
+  ModelView,
+  TaskView,
+  contextPercent,
+  describeContext,
+  describeError,
+  describeModelUsage,
+  heldArguments,
+  isActive,
+} from '../../core/api';
 import { cancelSpeech, createRecognizer, detectSpeech, speakAndWait, SpeechRecognitionLike } from '../../core/speech';
 
 type VoiceState = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -129,8 +140,13 @@ interface ChatSummary {
               @if (models().length > 0) {
                 <optgroup label="Configured">
                   @for (model of models(); track model.id) {
-                    <option [value]="model.id" [disabled]="!model.enabled" [selected]="selectedModel() === model.id">
-                      {{ model.model }}
+                    <option
+                      [value]="model.id"
+                      [disabled]="!model.enabled"
+                      [selected]="selectedModel() === model.id"
+                      [attr.title]="describeModelUsage(model)"
+                    >
+                      {{ model.model }} · {{ describeModelUsage(model) }}
                     </option>
                   }
                 </optgroup>
@@ -138,7 +154,9 @@ interface ChatSummary {
               @for (group of availableGroups(); track group.provider) {
                 <optgroup [label]="'Available from ' + group.provider">
                   @for (model of group.models; track model.id) {
-                    <option [value]="model.id" [selected]="selectedModel() === model.id">{{ model.model }}</option>
+                    <option [value]="model.id" [selected]="selectedModel() === model.id" [attr.title]="describeModelUsage(model)">
+                      {{ model.model }} · {{ describeModelUsage(model) }}
+                    </option>
                   }
                 </optgroup>
               }
@@ -186,13 +204,45 @@ interface ChatSummary {
               }
 
               <div class="assistant-row">
+                @if (task.activity && task.activity.length > 0) {
+                  <details class="activity" [open]="isActive(task)">
+                    <summary class="muted small">
+                      @if (isActive(task)) {
+                        Working · {{ task.activity.length }} {{ task.activity.length === 1 ? 'step' : 'steps' }}
+                      } @else {
+                        Show steps ({{ task.activity.length }})
+                      }
+                    </summary>
+                    <ol class="steps">
+                      @for (step of task.activity; track $index) {
+                        <li class="step" [class]="'step step-' + step.kind">
+                          <span class="step-kind">{{ step.kind === 'tool' ? 'Tool' : step.kind === 'thinking' ? 'Thinking' : 'Said' }}</span>
+                          <span class="step-text">{{ step.text }}</span>
+                        </li>
+                      }
+                    </ol>
+                  </details>
+                } @else if (isActive(task)) {
+                  <p class="muted thinking">{{ task.status === 'Queued' ? 'Waiting to start…' : 'Starting…' }}</p>
+                }
+
                 @if (task.result) {
                   <div class="result" [innerHTML]="render(task.result)"></div>
                   @if (canSpeak) {
                     <button type="button" class="link" (click)="read(task.result)">Read aloud</button>
                   }
-                } @else if (task.status === 'Queued' || task.status === 'Running') {
-                  <p class="muted thinking">Thinking…</p>
+                }
+
+                @if (task.context; as context) {
+                  <div class="context-use small muted" [attr.title]="'Context used on the latest model call'">
+                    <span class="context-track" aria-hidden="true">
+                      <span class="context-fill" [style.width.%]="contextPercent(context)" [class.high]="contextPercent(context) >= 80"></span>
+                    </span>
+                    <span>Context: {{ describeContext(context) }}</span>
+                    @if (context.trimmed) {
+                      <span>· older tool output shortened to fit</span>
+                    }
+                  </div>
                 }
 
                 @if (task.model) {
@@ -396,6 +446,65 @@ interface ChatSummary {
       }
       .thinking {
         font-style: italic;
+      }
+      .activity {
+        margin: 0 0 0.5rem;
+      }
+      .activity summary {
+        cursor: pointer;
+      }
+      .steps {
+        list-style: none;
+        margin: 0.4rem 0 0;
+        padding: 0 0 0 0.75rem;
+        border-left: 2px solid var(--border);
+        max-height: 360px;
+        overflow-y: auto;
+      }
+      .step {
+        font-size: 0.85rem;
+        line-height: 1.45;
+        padding: 0.2rem 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .step-kind {
+        opacity: 0.6;
+        font-size: 0.7rem;
+        font-style: normal;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        margin-right: 0.4rem;
+      }
+      .step-thinking .step-text {
+        font-style: italic;
+        opacity: 0.75;
+      }
+      .step-tool .step-text {
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 0.8rem;
+      }
+      .context-use {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        margin-top: 0.35rem;
+      }
+      .context-track {
+        width: 80px;
+        height: 6px;
+        border-radius: 3px;
+        background: var(--border);
+        overflow: hidden;
+      }
+      .context-fill {
+        display: block;
+        height: 100%;
+        background: currentColor;
+      }
+      .context-fill.high {
+        background: #d97706;
       }
       .chat-header {
         height: 52px;
@@ -698,6 +807,10 @@ export class TasksComponent implements OnInit {
   readonly error = signal<string | null>(null);
   readonly approvals = signal<Map<string, ApprovalView>>(new Map());
   readonly heldArguments = heldArguments;
+  readonly describeContext = describeContext;
+  readonly contextPercent = contextPercent;
+  readonly describeModelUsage = describeModelUsage;
+  readonly isActive = isActive;
   // Models the person can pick. Null selection means automatic: the configured order.
   readonly models = signal<ModelView[]>([]);
   readonly available = signal<ModelView[]>([]);
@@ -1162,6 +1275,11 @@ export class TasksComponent implements OnInit {
   }
 
   private applyTasks(tasks: TaskView[]): void {
+    // A task that just finished used tokens, so the picker's usage for today is out of date.
+    const wasActive = new Set(this.tasks().filter((task) => isActive(task)).map((task) => task.id));
+    if (tasks.some((task) => wasActive.has(task.id) && !isActive(task))) {
+      this.loadModels();
+    }
     this.tasks.set(tasks);
     this.loadApprovals(tasks);
     this.queueNewReplies();

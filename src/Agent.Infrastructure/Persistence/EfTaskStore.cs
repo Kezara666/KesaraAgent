@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Agent.Core.Agent;
 using Agent.Core.Tasks;
 using Microsoft.EntityFrameworkCore;
 
@@ -94,6 +96,10 @@ public sealed class EfTaskStore(IDbContextFactory<AgentDbContext> factory) : ITa
         ModelRequested = task.ModelRequested,
         AutoApprove = task.AutoApprove,
         RealMachine = task.RealMachine,
+        Activity = task.Activity is null ? null : JsonSerializer.Serialize(task.Activity, ActivityJson),
+        ContextUsed = task.Context?.Used,
+        ContextLimit = task.Context?.Limit,
+        ContextTrimmed = task.Context?.Trimmed ?? false,
     };
 
     private static AgentTask ToTask(TaskRow row) => new(
@@ -109,5 +115,27 @@ public sealed class EfTaskStore(IDbContextFactory<AgentDbContext> factory) : ITa
         row.Model,
         row.ModelRequested,
         row.AutoApprove,
-        row.RealMachine);
+        row.RealMachine,
+        ReadActivity(row.Activity),
+        row.ContextUsed is { } used ? new ContextUse(used, row.ContextLimit ?? 0, row.ContextTrimmed) : null);
+
+    private static readonly JsonSerializerOptions ActivityJson = new(JsonSerializerDefaults.Web);
+
+    private static List<AgentStep>? ReadActivity(string? json)
+    {
+        if (string.IsNullOrEmpty(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<AgentStep>>(json, ActivityJson);
+        }
+        catch (JsonException)
+        {
+            // Activity is only for display. A damaged value must not stop the task from loading.
+            return null;
+        }
+    }
 }

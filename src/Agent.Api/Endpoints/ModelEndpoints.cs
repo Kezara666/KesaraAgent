@@ -28,11 +28,15 @@ public static class ModelEndpoints
         IReadOnlyList<ModelProfile> profiles,
         IModelSelection selection,
         IModelCatalog catalog,
+        IUsageLedger ledger,
+        UnmeteredProviders unmetered,
+        TimeProvider clock,
         CancellationToken cancellationToken)
     {
         var selected = await selection.GetAsync(cancellationToken).ConfigureAwait(false);
         var discovered = await catalog.ListAsync(cancellationToken).ConfigureAwait(false);
-        return Results.Ok(Describe(profiles, discovered, selected));
+        var usage = await UsageAsync(profiles, discovered, ledger, unmetered, clock, cancellationToken).ConfigureAwait(false);
+        return Results.Ok(Describe(profiles, discovered, selected, usage));
     }
 
     private static async Task<IResult> SelectAsync(
@@ -41,6 +45,9 @@ public static class ModelEndpoints
         IReadOnlyList<ModelProfile> profiles,
         IModelSelection selection,
         IModelCatalog catalog,
+        IUsageLedger ledger,
+        UnmeteredProviders unmetered,
+        TimeProvider clock,
         IAuditLog audit,
         CancellationToken cancellationToken)
     {
@@ -67,7 +74,34 @@ public static class ModelEndpoints
                 cancellationToken)
             .ConfigureAwait(false);
 
-        return Results.Ok(Describe(profiles, discovered, profileId));
+        var usage = await UsageAsync(profiles, discovered, ledger, unmetered, clock, cancellationToken).ConfigureAwait(false);
+        return Results.Ok(Describe(profiles, discovered, profileId, usage));
+    }
+
+    /// <summary>Tokens each model used today (UTC) and its daily budget. A null budget means there is no limit.</summary>
+    private static async Task<Dictionary<string, (long Used, long? Budget)>> UsageAsync(
+        IReadOnlyList<ModelProfile> profiles,
+        IReadOnlyList<DiscoveredModel> discovered,
+        IUsageLedger ledger,
+        UnmeteredProviders unmetered,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
+        var usage = new Dictionary<string, (long Used, long? Budget)>(StringComparer.Ordinal);
+        foreach (var profile in profiles)
+        {
+            var used = await ledger.GetUsedAsync(profile.Id, today, cancellationToken).ConfigureAwait(false);
+            usage[profile.Id] = (used, profile.DailyTokenBudget == long.MaxValue ? null : profile.DailyTokenBudget);
+        }
+
+        foreach (var model in discovered.Where(model => !usage.ContainsKey(model.Key)))
+        {
+            var used = await ledger.GetUsedAsync(model.Key, today, cancellationToken).ConfigureAwait(false);
+            usage[model.Key] = (used, unmetered.Ids.Contains(model.ProviderId) ? null : ModelKey.DiscoveredDailyTokenBudget);
+        }
+
+        return usage;
     }
 
     /// <summary>
@@ -77,7 +111,8 @@ public static class ModelEndpoints
     private static ModelListResponse Describe(
         IReadOnlyList<ModelProfile> profiles,
         IReadOnlyList<DiscoveredModel> discovered,
-        string? selected)
+        string? selected,
+        Dictionary<string, (long Used, long? Budget)> usage)
     {
         var configured = profiles.Select(profile => new ModelResponse(
                 profile.Id,
@@ -86,7 +121,9 @@ public static class ModelEndpoints
                 profile.Enabled,
                 profile.SupportsToolCalling,
                 profile.ContextTokens,
-                Configured: true))
+                Configured: true,
+                usage.GetValueOrDefault(profile.Id).Used,
+                usage.GetValueOrDefault(profile.Id).Budget))
             .ToList();
 
         var covered = profiles.Select(profile => (profile.ProviderId, profile.Model)).ToHashSet();
@@ -99,7 +136,9 @@ public static class ModelEndpoints
                 Enabled: true,
                 SupportsToolCalling: null,
                 ContextTokens: ModelKey.DiscoveredContextTokens,
-                Configured: false))
+                Configured: false,
+                usage.GetValueOrDefault(model.Key).Used,
+                usage.GetValueOrDefault(model.Key).Budget))
             .ToList();
 
         return new ModelListResponse(selected, configured, available);
@@ -108,6 +147,10 @@ public static class ModelEndpoints
 
 public sealed record SelectModelRequest(string? ProfileId);
 
+/// <summary>
+/// One model. UsedToday is the tokens it used today (UTC), from what the provider reported. DailyTokenBudget is its
+/// daily token budget, or null when it has no limit (a local model).
+/// </summary>
 public sealed record ModelResponse(
     string Id,
     string Provider,
@@ -115,7 +158,9 @@ public sealed record ModelResponse(
     bool Enabled,
     bool? SupportsToolCalling,
     int ContextTokens,
-    bool Configured);
+    bool Configured,
+    long UsedToday = 0,
+    long? DailyTokenBudget = null);
 
 /// <param name="Selected"></param>
 /// <param name="Models">Configured profiles, in fallback order.</param>
