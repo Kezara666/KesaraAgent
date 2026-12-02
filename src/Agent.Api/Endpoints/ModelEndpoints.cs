@@ -31,12 +31,33 @@ public static class ModelEndpoints
         IUsageLedger ledger,
         UnmeteredProviders unmetered,
         TimeProvider clock,
+        IModelCapabilities capabilities,
         CancellationToken cancellationToken)
     {
         var selected = await selection.GetAsync(cancellationToken).ConfigureAwait(false);
         var discovered = await catalog.ListAsync(cancellationToken).ConfigureAwait(false);
         var usage = await UsageAsync(profiles, discovered, ledger, unmetered, clock, cancellationToken).ConfigureAwait(false);
-        return Results.Ok(Describe(profiles, discovered, selected, usage));
+        var windows = await WindowsAsync(profiles, capabilities, cancellationToken).ConfigureAwait(false);
+        return Results.Ok(Describe(profiles, discovered, selected, usage, windows));
+    }
+
+    /// <summary>
+    /// The context window of each configured profile, as the router will use it: what the provider reports (a running
+    /// Ollama model, or a hosted model's entry in its provider's list), otherwise the configured size.
+    /// </summary>
+    private static async Task<Dictionary<string, int>> WindowsAsync(
+        IReadOnlyList<ModelProfile> profiles,
+        IModelCapabilities capabilities,
+        CancellationToken cancellationToken)
+    {
+        var windows = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var profile in profiles)
+        {
+            var reported = await capabilities.ContextWindowAsync(profile.ProviderId, profile.Model, cancellationToken).ConfigureAwait(false);
+            windows[profile.Id] = reported ?? profile.ContextTokens;
+        }
+
+        return windows;
     }
 
     private static async Task<IResult> SelectAsync(
@@ -48,6 +69,7 @@ public static class ModelEndpoints
         IUsageLedger ledger,
         UnmeteredProviders unmetered,
         TimeProvider clock,
+        IModelCapabilities capabilities,
         IAuditLog audit,
         CancellationToken cancellationToken)
     {
@@ -75,7 +97,8 @@ public static class ModelEndpoints
             .ConfigureAwait(false);
 
         var usage = await UsageAsync(profiles, discovered, ledger, unmetered, clock, cancellationToken).ConfigureAwait(false);
-        return Results.Ok(Describe(profiles, discovered, profileId, usage));
+        var windows = await WindowsAsync(profiles, capabilities, cancellationToken).ConfigureAwait(false);
+        return Results.Ok(Describe(profiles, discovered, profileId, usage, windows));
     }
 
     /// <summary>Tokens each model used today (UTC) and its daily budget. A null budget means there is no limit.</summary>
@@ -112,7 +135,8 @@ public static class ModelEndpoints
         IReadOnlyList<ModelProfile> profiles,
         IReadOnlyList<DiscoveredModel> discovered,
         string? selected,
-        Dictionary<string, (long Used, long? Budget)> usage)
+        Dictionary<string, (long Used, long? Budget)> usage,
+        Dictionary<string, int> windows)
     {
         var configured = profiles.Select(profile => new ModelResponse(
                 profile.Id,
@@ -120,7 +144,7 @@ public static class ModelEndpoints
                 profile.Model,
                 profile.Enabled,
                 profile.SupportsToolCalling,
-                profile.ContextTokens,
+                windows.GetValueOrDefault(profile.Id, profile.ContextTokens),
                 Configured: true,
                 usage.GetValueOrDefault(profile.Id).Used,
                 usage.GetValueOrDefault(profile.Id).Budget))
@@ -135,7 +159,7 @@ public static class ModelEndpoints
                 model.ModelId,
                 Enabled: true,
                 SupportsToolCalling: null,
-                ContextTokens: ModelKey.DiscoveredContextTokens,
+                ContextTokens: model.ContextTokens ?? ModelKey.DiscoveredContextTokens,
                 Configured: false,
                 usage.GetValueOrDefault(model.Key).Used,
                 usage.GetValueOrDefault(model.Key).Budget))

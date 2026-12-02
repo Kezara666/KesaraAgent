@@ -20,13 +20,13 @@ foreach ($line in Get-Content $envFile) {
 # NVIDIA NIM first (NIM_API_KEY and NIM_MODEL), then OpenRouter (OPENROUTER_API_KEY and AGENT_MODEL),
 # then Ollama (OLLAMA_BASE_URL and OLLAMA_MODEL). Ollama needs no key. Its URL can be local or a tunnel address.
 $providers = @(
-    @{ Id = "nim"; BaseUrl = "https://integrate.api.nvidia.com/v1"; KeyVariable = "NIM_API_KEY"; ModelVariable = "NIM_MODEL" },
-    @{ Id = "openrouter"; BaseUrl = "https://openrouter.ai/api/v1"; KeyVariable = "OPENROUTER_API_KEY"; ModelVariable = "AGENT_MODEL" },
+    @{ Id = "nim"; BaseUrl = "https://integrate.api.nvidia.com/v1"; KeyVariable = "NIM_API_KEY"; ModelVariable = "NIM_MODEL"; ContextVariable = "NIM_CONTEXT_TOKENS"; DefaultContext = "128000" },
+    @{ Id = "openrouter"; BaseUrl = "https://openrouter.ai/api/v1"; KeyVariable = "OPENROUTER_API_KEY"; ModelVariable = "AGENT_MODEL"; ContextVariable = "OPENROUTER_CONTEXT_TOKENS"; DefaultContext = "32000" },
     # Google Gemini through its OpenAI-compatible endpoint (GEMINI_API_KEY and GEMINI_MODEL).
-    @{ Id = "gemini"; BaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai"; KeyVariable = "GEMINI_API_KEY"; ModelVariable = "GEMINI_MODEL" },
+    @{ Id = "gemini"; BaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai"; KeyVariable = "GEMINI_API_KEY"; ModelVariable = "GEMINI_MODEL"; ContextVariable = "GEMINI_CONTEXT_TOKENS"; DefaultContext = "1048576" },
     # Local models can think for minutes before they answer, so Ollama waits 300 seconds per call unless OLLAMA_TIMEOUT_SECONDS says otherwise.
     # Their thinking also counts toward the answer length, so Ollama gets 8192 output tokens unless OLLAMA_MAX_OUTPUT_TOKENS says otherwise.
-    @{ Id = "ollama"; BaseUrlVariable = "OLLAMA_BASE_URL"; KeyVariable = ""; ModelVariable = "OLLAMA_MODEL"; OptionalModel = $true; TimeoutVariable = "OLLAMA_TIMEOUT_SECONDS"; DefaultTimeout = "300"; MaxTokensVariable = "OLLAMA_MAX_OUTPUT_TOKENS"; DefaultMaxTokens = "8192" },
+    @{ Id = "ollama"; BaseUrlVariable = "OLLAMA_BASE_URL"; KeyVariable = ""; ModelVariable = "OLLAMA_MODEL"; OptionalModel = $true; TimeoutVariable = "OLLAMA_TIMEOUT_SECONDS"; DefaultTimeout = "300"; MaxTokensVariable = "OLLAMA_MAX_OUTPUT_TOKENS"; DefaultMaxTokens = "8192"; ContextVariable = "OLLAMA_CONTEXT_TOKENS"; DefaultContext = "8000" },
     # A ZeroGPU Space (ollama-tester/zerogpu-space). HF_TOKEN is needed only when the Space is private.
     @{ Id = "zerogpu"; BaseUrlVariable = "ZEROGPU_SPACE_URL"; KeyVariable = "HF_TOKEN"; KeyOptional = $true; ModelVariable = "ZEROGPU_MODEL"; Kind = "gradio" }
 )
@@ -70,7 +70,11 @@ foreach ($provider in $providers) {
         [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__ProviderId", $provider.Id, "Process")
         [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__Model", $model, "Process")
         [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__SupportsToolCalling", $(if ($env:SUPPORTS_TOOLS) { $env:SUPPORTS_TOOLS } else { "true" }), "Process")
-        [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__ContextTokens", "8000", "Process")
+        # The context window used when the provider does not report one. OpenRouter lists each model's window and a
+        # running Ollama model reports its own, so these matter mostly for NIM and Gemini. Set *_CONTEXT_TOKENS to change one.
+        $context = if ($provider.ContextVariable) { [Environment]::GetEnvironmentVariable($provider.ContextVariable, "Process") } else { $null }
+        if ([string]::IsNullOrWhiteSpace($context)) { $context = if ($provider.DefaultContext) { $provider.DefaultContext } else { "8000" } }
+        [Environment]::SetEnvironmentVariable("Agent__ModelProfiles__${index}__ContextTokens", $context, "Process")
     }
     $index++
 }
