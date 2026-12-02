@@ -16,7 +16,8 @@ public sealed class LlmRouter(
     IQuotaAlerts? alerts = null,
     TimeSpan? retryDelay = null,
     IModelSelection? selection = null,
-    IModelCapabilities? capabilities = null) : ILlmClient
+    IModelCapabilities? capabilities = null,
+    IReadOnlySet<string>? unmeteredProviders = null) : ILlmClient
 {
     public const int MaxAttemptsLimit = 5;
 
@@ -146,7 +147,8 @@ public sealed class LlmRouter(
             modelId,
             SupportsToolCalling: true,
             ContextTokens: ModelKey.DiscoveredContextTokens,
-            DailyTokenBudget: ModelKey.DiscoveredDailyTokenBudget,
+            // A provider with no key (a local server) costs nothing, so a model picked from it has no daily budget.
+            DailyTokenBudget: unmeteredProviders?.Contains(providerId) == true ? long.MaxValue : ModelKey.DiscoveredDailyTokenBudget,
             Enabled: true);
     }
 
@@ -175,7 +177,9 @@ public sealed class LlmRouter(
 
     private async Task MaybeAlertAsync(ModelProfile profile, DateOnly today, long usedAfterCall, CancellationToken cancellationToken)
     {
-        if (alerts is null || profile.DailyTokenBudget <= 0 || usedAfterCall * 100 < profile.DailyTokenBudget * 80)
+        // An unlimited budget never alerts. The threshold is computed by division, so a large budget cannot overflow.
+        if (alerts is null || profile.DailyTokenBudget <= 0 || profile.DailyTokenBudget == long.MaxValue
+            || usedAfterCall < profile.DailyTokenBudget / 5 * 4)
         {
             return;
         }
@@ -220,7 +224,7 @@ public sealed class LlmRouter(
 
         foreach (var tool in tools)
         {
-            characters += tool.Name.Length + tool.Description.Length + tool.RequiredInputs.Sum(input => input.Length);
+            characters += tool.Name.Length + tool.Description.Length + tool.AllInputs.Sum(input => input.Length);
         }
 
         return (int)Math.Min(int.MaxValue, Math.Max(1, characters / 4));

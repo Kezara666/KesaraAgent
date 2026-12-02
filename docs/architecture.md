@@ -13,14 +13,14 @@ Where a claim is not verified from source here, the file is named so you can che
 
 ## 1. What the system is
 
-KesaraAgent is a self-hosted agent that runs on one Windows machine. A user sends a task from a web UI or the API. An LLM plans the work and calls tools: read or search workspace files, edit files, run scripts, or call MCP tools. Anything that changes state (writes, script runs, external calls) is held until a human approves it.
+KesaraAgent is a self-hosted agent that runs on one Windows machine. A user sends a task from a web UI or the API. An LLM plans the work and calls tools: read or search workspace files, edit files, run scripts, or call MCP tools. Anything that changes state (writes, script runs, external calls) is held until a human approves it, unless the owner turns on auto mode for the task (see 3.1). Commands and scripts run in a Docker sandbox, unless the owner turns on real-machine mode for the task (see 3.1).
 
 Design rules, from `CLAUDE.md` and `docs/standards.md`:
 
 - `src/Agent.Core` has no ASP.NET, EF Core, driver, or SDK references. Architecture tests enforce this (`tests/Agent.Architecture.Tests`).
 - Generated tool code is never referenced by a project. It runs only through `Agent.Sandbox`.
 - Secrets are never written to code, logs, prompts, or tool output. `.env` (git-ignored) holds them; `.env.example` lists names only.
-- Writes and external sends go through the approval policy. Nothing bypasses it.
+- Writes and external sends go through the approval policy. Nothing bypasses it. Auto mode is part of that policy: an admin approves every change of one task in advance, and each change is audited as `agent.tool.auto-approved`. Real-machine mode is also admin only and per task; generated tools never leave the sandbox.
 - Commits and pushes happen only when the owner asks.
 
 ---
@@ -47,6 +47,8 @@ Each folder is one concern. Ports are interfaces that Infrastructure implements.
 
 ### 3.1 `Agent/`: the agent loop
 - `AgentLoop.cs`: the core loop. Sends the conversation and tool list to the model, executes read-only tool calls at once, and holds write or external calls for approval. Runs at most 6 steps (`MaxSteps`). Its `SystemPrompt` tells the model to call `workspace_list` before saying a file is missing, and to use `workspace_run` for scripts. Also defines `AgentRunResult`, `HeldCall`, and `AgentToolActions`.
+- Auto mode (FR-1.7): a task submitted with `autoApprove: true` (admin scope only; the chat page has an Auto toggle, off by default) runs write and external calls at once instead of holding them. Each one is audited as `agent.tool.auto-approved`, the system prompt tells the model that changes run at once, and the run gets 20 steps (`AutoMaxSteps`). The flag is stored on the task (`AutoApprove` column, migration `AddTaskAutoApprove`).
+- Real-machine mode (FR-1.7): a task submitted with `realMachine: true` (admin scope only; the chat page has a Real machine toggle, off by default) runs `shell_run` and `workspace_run` on the host instead of the sandbox. `AgentLoop` sets `Shell/RunLocation` (an `AsyncLocal`) for the run, and `RoutingShellRunner` sends commands to `Agent.Infrastructure/Shell/HostShellRunner` (Windows PowerShell, working folder = workspace root, network on, 10-minute limit, process tree killed on timeout). On the host `shell_run` takes any PowerShell command (no `CommandPolicy`), and `workspace_run` also runs `.ps1`. Environment variables that look like secrets (names with KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL, CONNECTIONSTRING, or starting with `Agent__` / `ConnectionStrings__`) are removed from the command's environment. Without auto mode, calls are still held; a held call remembers `HostMachine` and runs on the host once approved. The flag is stored on the task (`RealMachine` column, migration `AddTaskRealMachine`). Everything else (`GovernedCommandService`, Tool Forge tests) stays in the sandbox.
 - `AgentToolActions.DecideAsync`: runs after a human decides on an `agent.tool` approval. On approval it executes the held tool, then posts a continuation task (`approval-<id>` key, same conversation) that tells the model the result. On rejection it posts the continuation with the rejection.
 
 ### 3.2 `Tasks/`: chat and background work
@@ -77,7 +79,10 @@ Each folder is one concern. Ports are interfaces that Infrastructure implements.
 - `WorkspaceService.cs`: `ReadAsync`, `ListFilesAsync`, `SearchAsync` (returns `SearchHit`), `CreateAsync` (never overwrites), and `EditAsync` (search-and-replace, returns a diff, and checkpoints first when checkpoints are configured).
 - `PatchApplier.cs`: applies a single search/replace and builds a unified diff. `PatchException` on no match or multiple matches.
 - `WorkspaceToolProvider.cs`: exposes `workspace_list`, `workspace_read`, `workspace_search` (ReadOnly), and `workspace_edit`, `workspace_create`, `workspace_delete`, `workspace_move` (Write) as tools. Delete and move take a checkpoint first and report its id. Output is truncated.
-- `Tools/GeneralToolProvider.cs`: exposes `time_now` (ReadOnly, UTC clock), `web_fetch` (ExternalSend, fetches a page through `IWebFetcher`), and `shell_run` (Write, runs one command in the sandbox only if `CommandPolicy` allows it; otherwise returns "Not run." with the reason).
+  - `workspace_read` takes optional `offset` and `limit` (lines). A file longer than the output cap comes back in parts of whole lines, with a note such as `[Lines 1-311 of 2000. To read more, call workspace_read with offset 312.]`. `workspace_search` shows the first 20 matches and, when there are more, the total and the match count per file, so a count is never taken from a cut-off list.
+  - Tools may declare optional inputs (`ToolDescriptor.OptionalInputs`, `ModelTool.OptionalInputs`); providers list them as properties but not as required.
+  - When a tool fails, `AgentLoop` tells the model the reason through `Agent/ToolErrorText`: messages the app writes (a search text that does not match, a file that already exists) are passed on, messages with machine paths are replaced, and the audit log records the exception type only.
+- `Tools/GeneralToolProvider.cs`: exposes `time_now` (ReadOnly, UTC clock), `web_fetch` (ExternalSend, fetches a page through `IWebFetcher`), and `shell_run` (Write, runs one command in the sandbox only if `CommandPolicy` allows it; otherwise returns "Not run." with the reason; in real-machine mode it runs any PowerShell command on the host).
 - `Web/IWebFetcher.cs`: port for reading a page as text. The adapter is in Infrastructure (see 4.8).
 - `WorkspaceRunToolProvider.cs`: exposes `workspace_run` (Write). `BuildCommand(path)` allows only `.js` (node), `.py` (python3), and `.sh` (sh), with a path matching `^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$`, no `..`, and no leading `/`. It runs through `IShellRunner` with a 60-second timeout.
 - `IWorkspaceCheckpoints.cs`, `CheckpointRestoreActions.cs`: create, list, and restore git checkpoints. Restoring needs approval (`workspace.restore`), and the current state is checkpointed first.
@@ -274,7 +279,7 @@ Path check (`BuildCommand`) → approval (Write side effect) → `SandboxShellRu
 | API token | `API_TOKEN_HASH` | `Agent__ApiTokenSha256`. Only the hash is configured; the raw token is never stored. |
 | Database | `DatabaseOptions` | PostgreSQL in production, SQLite in development and tests |
 | Notifications | ntfy topic (headless options) | Empty topic means no alerts are sent |
-| Tool and model budgets | `ModelProfileOptions` | `DailyTokenBudget` (default 100,000), `ContextTokens` (default 8000), `MaxAttempts` (default 1) |
+| Tool and model budgets | `ModelProfileOptions` | `DailyTokenBudget` (when not set: 100,000 for a provider with an API key; unlimited for a provider with no key, such as local Ollama), `ContextTokens` (default 8000), `MaxAttempts` (default 1) |
 | MCP servers | `McpServerOptions` | Command, arguments, scopes, declared tools |
 
 `.env.example` lists the names only. Never put values in it.
@@ -1079,7 +1084,7 @@ Each entry lists the file, its line count, and the members with line numbers. Te
   L10: public string Model { get; set; } = string.Empty;
   L12: public bool SupportsToolCalling { get; set; }
   L14: public int ContextTokens { get; set; } = 8000;
-  L16: public long DailyTokenBudget { get; set; } = 100_000;
+  L16: public long? DailyTokenBudget { get; set; } (null: 100,000 with a key, unlimited without)
   L18: public bool Enabled { get; set; } = true;
   L21: public int MaxAttempts { get; set; } = 1;
 ## src/Agent.Infrastructure/Llm/OfflineModelProvider.cs (20 lines)

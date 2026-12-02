@@ -128,7 +128,7 @@ public sealed class OpenAiCompatibleProvider(
 
     private static WireTool ToWireTool(ModelTool tool)
     {
-        var properties = tool.RequiredInputs.ToDictionary(
+        var properties = tool.AllInputs.ToDictionary(
             input => input,
             _ => (object)new { type = "string" },
             StringComparer.Ordinal);

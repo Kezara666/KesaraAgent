@@ -87,13 +87,50 @@ public sealed class GeneralToolProviderTests
         Assert.StartsWith("Exit code 0.", output, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("Get-ChildItem | Select-Object -First 3")]
+    [InlineData("git push origin main")]
+    [InlineData("curl https://example.com")]
+    public async Task FR17RealMachineShellRunsAnyCommandInPowerShell(string command)
+    {
+        var shell = new RecordingShell();
+        var tools = new GeneralToolProvider(shell, new RecordingWeb(), new FakeClock(Start));
+
+        string output;
+        using (RunLocation.Use(host: true))
+        {
+            output = await tools.InvokeAsync(GeneralToolProvider.ShellName, new Dictionary<string, string> { ["command"] = command }, "k", CancellationToken.None);
+        }
+
+        Assert.Equal(command, shell.LastCommand);
+        Assert.Equal(ShellKind.PowerShell, shell.LastRequest!.Shell);
+        Assert.True(shell.LastRequest.Timeout > TimeSpan.FromMinutes(1));
+        Assert.StartsWith("Exit code 0.", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FR17ShellDescriptionSaysWhereTheCommandRuns()
+    {
+        var tools = new GeneralToolProvider(new RecordingShell(), new RecordingWeb(), new FakeClock(Start));
+
+        Assert.Contains("sandbox", tools.Find(GeneralToolProvider.ShellName)!.Description, StringComparison.Ordinal);
+        using (RunLocation.Use(host: true))
+        {
+            Assert.Contains("PowerShell", tools.Find(GeneralToolProvider.ShellName)!.Description, StringComparison.Ordinal);
+            Assert.Equal(SideEffect.Write, tools.Find(GeneralToolProvider.ShellName)!.SideEffect);
+        }
+    }
+
     private sealed class RecordingShell : IShellRunner
     {
         public string? LastCommand { get; private set; }
 
+        public ShellRequest? LastRequest { get; private set; }
+
         public Task<ShellResult> RunAsync(ShellRequest request, CancellationToken cancellationToken)
         {
             LastCommand = request.Command;
+            LastRequest = request;
             return Task.FromResult(new ShellResult(0, "file.txt\n", string.Empty, false));
         }
     }

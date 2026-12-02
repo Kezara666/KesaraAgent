@@ -123,6 +123,23 @@ public sealed class OpenAiCompatibleProviderTests
     }
 
     [Fact]
+    public async Task FR41OptionalInputsAreOfferedButNotRequired()
+    {
+        const string reply = """{"choices":[{"message":{"content":"ok"}}]}""";
+        var handler = new StubHandler(HttpStatusCode.OK, reply);
+        var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/v1/") };
+        var provider = new OpenAiCompatibleProvider("p", http, KeyVariable);
+        var tools = new[] { new ModelTool("workspace_read", "Read a file.", ["path"], ["offset", "limit"]) };
+
+        await provider.ChatAsync("the-model", [new ChatTurn("user", "read it")], tools, CancellationToken.None);
+
+        Assert.NotNull(handler.LastRequestBody);
+        Assert.Contains("\"offset\":{\"type\":\"string\"}", handler.LastRequestBody, StringComparison.Ordinal);
+        Assert.Contains("\"limit\":{\"type\":\"string\"}", handler.LastRequestBody, StringComparison.Ordinal);
+        Assert.Contains("\"required\":[\"path\"]", handler.LastRequestBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task FR41ToolCallsInTheReplyAreReturnedWithTheirArguments()
     {
         const string body = """

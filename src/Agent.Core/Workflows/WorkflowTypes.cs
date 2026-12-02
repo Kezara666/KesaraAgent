@@ -11,8 +11,16 @@ public sealed record WorkflowStep(string Id, string Tool, IReadOnlyDictionary<st
 /// <summary>A fixed, reviewable plan. Once approved, it cannot grow (FR-9.9).</summary>
 public sealed record WorkflowPlan(IReadOnlyList<WorkflowStep> Steps);
 
-/// <summary>A tool the planner or the agent may use. <paramref name="Description"/> is shown to the model.</summary>
-public sealed record ToolDescriptor(string Name, SideEffect SideEffect, IReadOnlyList<string> RequiredInputs, string Description = "");
+/// <summary>
+/// A tool the planner or the agent may use. <paramref name="Description"/> is shown to the model.
+/// <paramref name="OptionalInputs"/> are inputs the model may leave out.
+/// </summary>
+public sealed record ToolDescriptor(
+    string Name,
+    SideEffect SideEffect,
+    IReadOnlyList<string> RequiredInputs,
+    string Description = "",
+    IReadOnlyList<string>? OptionalInputs = null);
 
 public enum RunStatus
 {

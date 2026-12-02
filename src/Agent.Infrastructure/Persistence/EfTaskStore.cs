@@ -92,6 +92,8 @@ public sealed class EfTaskStore(IDbContextFactory<AgentDbContext> factory) : ITa
         ConversationId = task.ConversationId,
         Model = task.Model,
         ModelRequested = task.ModelRequested,
+        AutoApprove = task.AutoApprove,
+        RealMachine = task.RealMachine,
     };
 
     private static AgentTask ToTask(TaskRow row) => new(
@@ -105,5 +107,7 @@ public sealed class EfTaskStore(IDbContextFactory<AgentDbContext> factory) : ITa
         row.UpdatedAt,
         row.ConversationId,
         row.Model,
-        row.ModelRequested);
+        row.ModelRequested,
+        row.AutoApprove,
+        row.RealMachine);
 }

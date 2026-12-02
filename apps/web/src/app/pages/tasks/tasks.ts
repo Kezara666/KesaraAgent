@@ -144,7 +144,29 @@ interface ChatSummary {
               }
             </select>
           }
+          <button
+            type="button"
+            class="auto-toggle"
+            [class.on]="autoMode()"
+            (click)="toggleAutoMode()"
+            [attr.aria-pressed]="autoMode()"
+            title="Auto mode: the agent's changes run without asking"
+          >Auto {{ autoMode() ? 'on' : 'off' }}</button>
+          <button
+            type="button"
+            class="auto-toggle host-toggle"
+            [class.on]="realMachine()"
+            (click)="toggleRealMachine()"
+            [attr.aria-pressed]="realMachine()"
+            title="Real machine: commands and scripts run on this computer instead of the sandbox"
+          >Real machine {{ realMachine() ? 'on' : 'off' }}</button>
         </header>
+        @if (autoMode()) {
+          <p class="auto-note small">Auto mode is on. File changes, script runs, and web fetches run without asking.</p>
+        }
+        @if (realMachine()) {
+          <p class="auto-note host-note small">Real machine is on. Commands and scripts run on this computer in PowerShell, with network, not in the sandbox.</p>
+        }
         <div class="thread" #thread (scroll)="onThreadScroll()">
           @if (messages().length === 0) {
             <div class="empty">
@@ -399,6 +421,35 @@ interface ChatSummary {
         font-size: 0.85rem;
         flex-shrink: 0;
       }
+      .auto-toggle {
+        flex-shrink: 0;
+        padding: 4px 10px;
+        font-size: 0.85rem;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .auto-toggle.on {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .host-toggle.on {
+        border-color: var(--danger);
+        background: transparent;
+        color: var(--danger);
+      }
+      .host-note {
+        color: var(--danger);
+      }
+      .auto-note {
+        margin: 0;
+        padding: 6px 16px;
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
       .chat-heading {
         flex: 1;
         min-width: 0;
@@ -652,6 +703,19 @@ export class TasksComponent implements OnInit {
   readonly available = signal<ModelView[]>([]);
   readonly selectedModel = signal<string | null>(null);
   readonly hasModels = computed(() => this.models().length + this.available().length > 0);
+  // Auto mode: the agent's changes run without asking. Off by default and after every reload.
+  readonly autoMode = signal(false);
+
+  toggleAutoMode(): void {
+    this.autoMode.set(!this.autoMode());
+  }
+
+  // Real machine: commands run on this computer instead of the sandbox. Off by default and after every reload.
+  readonly realMachine = signal(false);
+
+  toggleRealMachine(): void {
+    this.realMachine.set(!this.realMachine());
+  }
 
   // Models the providers offer, grouped by provider for the picker.
   readonly availableGroups = computed(() => {
@@ -748,7 +812,7 @@ export class TasksComponent implements OnInit {
     this.followingEnd = true;
     this.busy.set(true);
     this.error.set(null);
-    this.api.submitTask(text, crypto.randomUUID(), this.conversationId()).subscribe({
+    this.api.submitTask(text, crypto.randomUUID(), this.conversationId(), this.autoMode(), this.realMachine()).subscribe({
       next: () => {
         this.prompt = '';
         this.busy.set(false);
@@ -945,7 +1009,7 @@ export class TasksComponent implements OnInit {
   private sendVoice(text: string): void {
     this.followingEnd = true;
     this.voiceState.set('thinking');
-    this.api.submitTask(text, crypto.randomUUID(), this.conversationId()).subscribe({
+    this.api.submitTask(text, crypto.randomUUID(), this.conversationId(), this.autoMode(), this.realMachine()).subscribe({
       next: () => this.refresh(),
       error: (err) => {
         this.error.set(describeError(err));

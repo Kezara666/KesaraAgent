@@ -13,7 +13,14 @@ public sealed class ModelProfileOptions
 
     public int ContextTokens { get; set; } = 8000;
 
-    public long DailyTokenBudget { get; set; } = 100_000;
+    /// <summary>
+    /// Tokens this profile may use per UTC day. When it is not set, a provider that needs an API key gets
+    /// <see cref="HostedDailyTokenBudget"/> (free tiers have quotas) and a provider with no key, such as a local Ollama
+    /// server, is unlimited, because it costs nothing.
+    /// </summary>
+    public long? DailyTokenBudget { get; set; }
+
+    public const long HostedDailyTokenBudget = 100_000;
 
     public bool Enabled { get; set; } = true;
 

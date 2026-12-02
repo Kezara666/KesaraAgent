@@ -214,6 +214,9 @@ namespace Agent.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("AutoApprove")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid?>("ConversationId")
                         .HasColumnType("uuid");
 
@@ -238,6 +241,9 @@ namespace Agent.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)");
+
+                    b.Property<bool>("RealMachine")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Result")
                         .HasColumnType("text");

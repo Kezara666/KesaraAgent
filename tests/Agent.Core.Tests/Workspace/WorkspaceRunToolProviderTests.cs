@@ -45,6 +45,41 @@ public sealed class WorkspaceRunToolProviderTests
         Assert.Contains("/work", output, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("tools/check.py", "python tools/check.py")]
+    [InlineData("build.sh", "bash build.sh")]
+    [InlineData("setup.ps1", "powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1")]
+    public void FR17HostRunsUseTheInterpretersOfTheComputer(string path, string expected)
+    {
+        Assert.Equal(expected, WorkspaceRunToolProvider.BuildHostCommand(path));
+    }
+
+    [Theory]
+    [InlineData("../secret.ps1")]
+    [InlineData("run.ps1; Remove-Item C:\\")]
+    [InlineData("program.exe")]
+    public void FR17HostRunsKeepThePathRules(string path)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => WorkspaceRunToolProvider.BuildHostCommand(path));
+    }
+
+    [Fact]
+    public async Task FR17RealMachineRunUsesPowerShellAndTheHostToolDescription()
+    {
+        var shell = new RecordingShell();
+        var tools = new WorkspaceRunToolProvider(shell);
+
+        using (RunLocation.Use(host: true))
+        {
+            Assert.Contains(".ps1", tools.Find(WorkspaceRunToolProvider.RunName)!.Description, StringComparison.Ordinal);
+            await tools.InvokeAsync(WorkspaceRunToolProvider.RunName, new Dictionary<string, string> { ["path"] = "setup.ps1" }, "k", CancellationToken.None);
+        }
+
+        Assert.Equal(ShellKind.PowerShell, shell.LastShell);
+        Assert.EndsWith("-File setup.ps1", shell.LastCommand, StringComparison.Ordinal);
+        Assert.DoesNotContain(".ps1", tools.Find(WorkspaceRunToolProvider.RunName)!.Description, StringComparison.Ordinal);
+    }
+
     private sealed class RecordingShell : IShellRunner
     {
         public string? LastCommand { get; private set; }

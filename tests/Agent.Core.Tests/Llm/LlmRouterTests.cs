@@ -253,6 +253,26 @@ public sealed class LlmRouterTests
         Assert.Equal(100, alert.Budget);
     }
 
+    [Fact]
+    public async Task NFR9AnUnlimitedBudgetNeverAlerts()
+    {
+        var ledger = new InMemoryUsageLedger();
+        await ledger.AddAsync("a", Today, 5_000_000_000, CancellationToken.None);
+        var alerts = new RecordingAlerts();
+        var router = new LlmRouter(
+            [Profile("a", "p1", dailyBudget: long.MaxValue)],
+            [new FakeProvider("p1")],
+            ledger,
+            new FakeClock(Now),
+            alerts,
+            retryDelay: TimeSpan.Zero);
+
+        var response = await router.CompleteAsync(new LlmRequest("hello"), CancellationToken.None);
+
+        Assert.Equal("a", response.ProfileId);
+        Assert.Empty(alerts.Raised);
+    }
+
     private sealed class FlakyProvider(string providerId, int failures, ProviderFailureKind kind) : IModelProvider
     {
         private int remaining = failures;

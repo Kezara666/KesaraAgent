@@ -19,6 +19,7 @@ using Agent.Infrastructure.Devices;
 using Agent.Infrastructure.Llm;
 using Agent.Infrastructure.Mcp;
 using Agent.Infrastructure.Persistence;
+using Agent.Infrastructure.Shell;
 using Agent.Infrastructure.Voice;
 using Agent.Infrastructure.Web;
 using Agent.Sandbox;
@@ -51,7 +52,8 @@ builder.Services.AddAgentInfrastructure(
     builder.Configuration["Agent:ModelSelectionPath"]
         ?? Path.Combine(builder.Environment.ContentRootPath, "data", "model-selection.json"));
 
-// Shell commands run in the Docker sandbox, never on the host. Images are configured and allowlisted.
+// Shell commands run in the Docker sandbox. Images are configured and allowlisted. Only an agent run that the owner
+// put in real-machine mode sends its commands to the host instead (RunLocation); generated tools never do.
 var bashImage = builder.Configuration["Agent:Sandbox:BashImage"] ?? "alpine:3.20";
 var powerShellImage = builder.Configuration["Agent:Sandbox:PowerShellImage"];
 var toolTestImage = builder.Configuration["Agent:Sandbox:ToolTestImage"] ?? "mcr.microsoft.com/dotnet/sdk:10.0-alpine";
@@ -61,11 +63,13 @@ if (!string.IsNullOrWhiteSpace(powerShellImage))
     allowedImages.Add(powerShellImage);
 }
 builder.Services.AddSingleton<ISandboxRunner>(_ => new DockerSandboxRunner(allowedImages));
-builder.Services.AddSingleton<IShellRunner>(provider => new SandboxShellRunner(
-    provider.GetRequiredService<ISandboxRunner>(),
-    Path.GetFullPath(workspaceRoot),
-    bashImage,
-    powerShellImage));
+builder.Services.AddSingleton<IShellRunner>(provider => new RoutingShellRunner(
+    new SandboxShellRunner(
+        provider.GetRequiredService<ISandboxRunner>(),
+        Path.GetFullPath(workspaceRoot),
+        bashImage,
+        powerShellImage),
+    new HostShellRunner(Path.GetFullPath(workspaceRoot))));
 // Tools for plans: the configured MCP servers, plus the sandboxed test runner for generated tools.
 // Only tools declared in configuration are offered to the planner (FR-9.13).
 var mcpServers = builder.Configuration.GetSection("Agent:McpServers").Get<List<McpServerOptions>>() ?? [];

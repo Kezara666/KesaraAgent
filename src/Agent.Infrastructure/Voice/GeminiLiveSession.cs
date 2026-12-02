@@ -163,7 +163,7 @@ public sealed class GeminiLiveSession : IAsyncDisposable
         foreach (var tool in tools.Where(tool => tool.SideEffect == SideEffect.ReadOnly))
         {
             var properties = new JsonObject();
-            foreach (var input in tool.RequiredInputs)
+            foreach (var input in tool.RequiredInputs.Concat(tool.OptionalInputs ?? []))
             {
                 properties[input] = new JsonObject { ["type"] = "STRING", ["description"] = input };
             }

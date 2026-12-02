@@ -62,6 +62,44 @@ public sealed class ModelCatalogTests
         Assert.Equal("a", response.ProfileId);
     }
 
+    [Fact]
+    public async Task FR42APickedModelFromAKeylessProviderHasNoDailyBudget()
+    {
+        var key = ModelKey.For("local", "small-model");
+        var ledger = new InMemoryUsageLedger();
+        await ledger.AddAsync(key, DateOnly.FromDateTime(Now.UtcDateTime), ModelKey.DiscoveredDailyTokenBudget * 3, CancellationToken.None);
+        var router = new LlmRouter(
+            [new ModelProfile("hosted", "p2", "hosted-model", true, 100_000, 1_000_000, true)],
+            [new FakeProvider("local", _ => new ProviderReply("from local", 1, 1)), new FakeProvider("p2", _ => new ProviderReply("from hosted", 1, 1))],
+            ledger,
+            new FakeClock(Now),
+            selection: new FixedSelection(key),
+            unmeteredProviders: new HashSet<string>(StringComparer.Ordinal) { "local" });
+
+        var response = await router.CompleteAsync(new LlmRequest("hello"), CancellationToken.None);
+
+        Assert.Equal(key, response.ProfileId);
+        Assert.Equal("from local", response.Text);
+    }
+
+    [Fact]
+    public async Task FR42APickedModelFromAKeyedProviderStopsAtItsDailyBudget()
+    {
+        var key = ModelKey.For("p1", "paid-model");
+        var ledger = new InMemoryUsageLedger();
+        await ledger.AddAsync(key, DateOnly.FromDateTime(Now.UtcDateTime), ModelKey.DiscoveredDailyTokenBudget, CancellationToken.None);
+        var router = new LlmRouter(
+            [new ModelProfile("hosted", "p2", "hosted-model", true, 100_000, 1_000_000, true)],
+            [new FakeProvider("p1"), new FakeProvider("p2", _ => new ProviderReply("from hosted", 1, 1))],
+            ledger,
+            new FakeClock(Now),
+            selection: new FixedSelection(key));
+
+        var response = await router.CompleteAsync(new LlmRequest("hello"), CancellationToken.None);
+
+        Assert.Equal("hosted", response.ProfileId);
+    }
+
     private sealed class FixedSelection(string? profileId) : IModelSelection
     {
         public Task<string?> GetAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(profileId);

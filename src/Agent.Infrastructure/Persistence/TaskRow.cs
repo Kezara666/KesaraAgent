@@ -24,4 +24,8 @@ public sealed class TaskRow
     public string? Model { get; set; }
 
     public string? ModelRequested { get; set; }
+
+    public bool AutoApprove { get; set; }
+
+    public bool RealMachine { get; set; }
 }
