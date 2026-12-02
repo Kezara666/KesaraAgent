@@ -207,6 +207,84 @@ public sealed class OpenAiCompatibleProviderTests
         Assert.Null(answer.Reasoning);
     }
 
+    [Fact]
+    public async Task FR42AModelThatThinksUntilTheLimitIsAskedOnceToAnswerAtOnce()
+    {
+        var handler = new SequenceHandler(
+            """{"choices":[{"finish_reason":"length","message":{"content":"","reasoning":"Maybe it is a CRC. Let me check each byte"}}],"usage":{"prompt_tokens":100,"completion_tokens":8192}}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":"It is CRC-8.","reasoning":"Answer now."}}],"usage":{"prompt_tokens":150,"completion_tokens":20}}""");
+        var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/v1/") };
+        var provider = new OpenAiCompatibleProvider("p", http, KeyVariable);
+
+        var answer = await provider.ChatAsync("the-model", [new ChatTurn("user", "which checksum?")], [], CancellationToken.None);
+
+        Assert.Equal("It is CRC-8.", answer.Text);
+        Assert.Equal(2, handler.Bodies.Count);
+        Assert.Contains("Let me check each byte", handler.Bodies[1], StringComparison.Ordinal);
+        Assert.Contains("Do not think at length now", handler.Bodies[1], StringComparison.Ordinal);
+        Assert.Equal(250, answer.InputTokens);
+        Assert.Equal(8212, answer.OutputTokens);
+        Assert.NotNull(answer.Reasoning);
+        Assert.Contains("asked to answer at once", answer.Reasoning, StringComparison.Ordinal);
+        Assert.EndsWith("Answer now.", answer.Reasoning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR42ACutOffToolCallIsAlsoRetriedOnce()
+    {
+        var handler = new SequenceHandler(
+            """{"choices":[{"finish_reason":"length","message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"workspace_create","arguments":"{\"path\":\"roman.py\",\"content\":\"def to_ro"}}]}}]}""",
+            """{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"id":"c2","type":"function","function":{"name":"workspace_create","arguments":"{\"path\":\"roman.py\",\"content\":\"x\"}"}}]}}]}""");
+        var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/v1/") };
+        var provider = new OpenAiCompatibleProvider("p", http, KeyVariable);
+
+        var answer = await provider.ChatAsync("the-model", [new ChatTurn("user", "write it")], [], CancellationToken.None);
+
+        Assert.Equal("c2", Assert.Single(answer.ToolCalls).Id);
+        Assert.Equal(2, handler.Bodies.Count);
+    }
+
+    [Fact]
+    public async Task FR42AnEmptyReplyThatDidNotHitTheLimitFailsWithoutARetry()
+    {
+        var handler = new SequenceHandler("""{"choices":[{"finish_reason":"stop","message":{"content":""}}]}""");
+        var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/v1/") };
+        var provider = new OpenAiCompatibleProvider("p", http, KeyVariable);
+
+        var exception = await Assert.ThrowsAsync<ProviderException>(() =>
+            provider.ChatAsync("the-model", [new ChatTurn("user", "hi")], [], CancellationToken.None));
+
+        Assert.Equal(ProviderFailureKind.Unavailable, exception.Kind);
+        Assert.Single(handler.Bodies);
+    }
+
+    [Fact]
+    public async Task FR42AModelThatStillDoesNotAnswerAfterTheRetryFails()
+    {
+        const string overthought = """{"choices":[{"finish_reason":"length","message":{"content":"","reasoning":"hmm"}}]}""";
+        var handler = new SequenceHandler(overthought, overthought);
+        var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/v1/") };
+        var provider = new OpenAiCompatibleProvider("p", http, KeyVariable);
+
+        var exception = await Assert.ThrowsAsync<ProviderException>(() =>
+            provider.ChatAsync("the-model", [new ChatTurn("user", "hi")], [], CancellationToken.None));
+
+        Assert.Equal(ProviderFailureKind.Unavailable, exception.Kind);
+        Assert.Equal(2, handler.Bodies.Count);
+    }
+
+    private sealed class SequenceHandler(params string[] replies) : HttpMessageHandler
+    {
+        public List<string> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Bodies.Add(request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken));
+            var reply = replies[Math.Min(Bodies.Count, replies.Length) - 1];
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply, Encoding.UTF8, "application/json") };
+        }
+    }
+
     private static async Task<ProviderReply> CallAsync(HttpStatusCode status, string body)
     {
         var handler = new StubHandler(status, body);
