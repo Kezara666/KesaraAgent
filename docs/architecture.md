@@ -140,7 +140,7 @@ Each folder is one concern. Ports are interfaces that Infrastructure implements.
 Schema change rule (from `CLAUDE.md`): on SQLite, delete the local `agent.db` after a schema change, because `EnsureCreated` does not alter existing tables.
 
 ### 4.2 LLM (`Llm/`)
-- `OpenAiCompatibleProvider.cs`: one class for every OpenAI-compatible API. Sends a `WireRequest` with lowercase JSON names (the APIs reject PascalCase), `tool_choice: auto`, and tools. Parses `tool_calls` and usage. Wire records and response classes are at the bottom of the file.
+- `OpenAiCompatibleProvider.cs`: one class for every OpenAI-compatible API. Sends a `WireRequest` with lowercase JSON names (the APIs reject PascalCase), `tool_choice: auto`, and tools. Parses `tool_calls` and usage. Wire records and response classes are at the bottom of the file. When a reply stops at the answer limit with no answer (the model thought until the limit) or with a tool call cut off mid-arguments, it asks once more with the end of the model's notes and `AnswerNowPrompt`, and adds both calls' tokens. Any other empty reply, or a second empty one, is an `Unavailable` failure.
 - `OfflineModelProvider.cs`: id `offline`. A last-resort provider that needs no network and no key. It keeps the system finishing tasks when every hosted provider is down or over budget (FR-4.4). It does not reason; it reports. A task that ends with its answer is marked Failed, not Done. `OpenAiCompatibleProvider` also treats a tool call whose arguments are cut off (not valid JSON) as an Unavailable failure, so the router falls back instead of crashing.
 - `EfUsageLedger.cs`: daily token totals per profile.
 - `ProviderOptions.cs`, `ModelProfileOptions.cs`: configuration shapes bound from `appsettings` or environment variables.
