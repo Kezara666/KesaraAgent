@@ -31,6 +31,27 @@ public sealed class HostShellRunnerTests : IDisposable
     }
 
     [Fact]
+    public void FR17PowerShellProgressNoiseIsDroppedAndErrorsAreKept()
+    {
+        const string stderr = """
+            #< CLIXML
+            <Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T></TN><MS><I64 N="SourceId">1</I64><PR N="Record"><AV>Preparing modules for first use.</AV></PR></MS></Obj><S S="Error">Get-Item : Cannot find path &apos;C:\x&apos;._x000D__x000A_</S><S S="Error">    + CategoryInfo : ObjectNotFound_x000D__x000A_</S></Objs>
+            """;
+
+        var cleaned = HostShellRunner.CleanStandardError(stderr);
+
+        Assert.DoesNotContain("Preparing modules", cleaned, StringComparison.Ordinal);
+        Assert.DoesNotContain("CLIXML", cleaned, StringComparison.Ordinal);
+        Assert.Equal("Get-Item : Cannot find path 'C:\\x'.\n    + CategoryInfo : ObjectNotFound", cleaned);
+    }
+
+    [Fact]
+    public void FR17PlainStandardErrorIsUnchanged()
+    {
+        Assert.Equal("ls: no such file\n", HostShellRunner.CleanStandardError("ls: no such file\n"));
+    }
+
+    [Fact]
     public async Task FR17HostCommandRunsInTheWorkspaceWithoutTheSecretVariables()
     {
         if (!OperatingSystem.IsWindows())

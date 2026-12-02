@@ -223,6 +223,7 @@ public sealed class OpenAiCompatibleProviderTests
         Assert.Contains("Let me check each byte", handler.Bodies[1], StringComparison.Ordinal);
         Assert.Contains("Do not think at length now", handler.Bodies[1], StringComparison.Ordinal);
         Assert.Equal(250, answer.InputTokens);
+        Assert.Equal(150, answer.ContextInputTokens);
         Assert.Equal(8212, answer.OutputTokens);
         Assert.NotNull(answer.Reasoning);
         Assert.Contains("asked to answer at once", answer.Reasoning, StringComparison.Ordinal);

@@ -59,7 +59,7 @@ public sealed class AgentActivity
             Add(Message, answer.Text);
         }
 
-        Context = new ContextUse(answer.InputTokens, answer.ContextTokens, answer.ContextTrimmed);
+        Context = new ContextUse(answer.ContextUsed > 0 ? answer.ContextUsed : answer.InputTokens, answer.ContextTokens, answer.ContextTrimmed);
     }
 
     /// <summary>Records a tool call and how it ended, for example "done", "failed: ...", or "waiting for approval".</summary>

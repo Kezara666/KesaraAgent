@@ -88,6 +88,7 @@ public sealed class OpenAiCompatibleProvider(
             InputTokens = first.InputTokens + second.Reply.InputTokens,
             OutputTokens = first.OutputTokens + second.Reply.OutputTokens,
             Reasoning = thinking,
+            ContextInputTokens = second.Reply.InputTokens,
         };
     }
 

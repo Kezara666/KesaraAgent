@@ -175,6 +175,78 @@ public sealed class LlmRouterTests
         Assert.Contains("tiny:context-too-long", error.Attempts);
     }
 
+    [Fact]
+    public async Task FR43TheWindowTheServerReportsWinsOverTheConfiguredSize()
+    {
+        var provider = new RecordingProvider("p1");
+        var router = new LlmRouter(
+            [Profile("local", "p1", contextTokens: 1_000)],
+            [provider],
+            new InMemoryUsageLedger(),
+            new FakeClock(Now),
+            capabilities: new FixedWindow(100_000));
+
+        var answer = await router.ChatAsync(LongAgentRun(), [], CancellationToken.None);
+
+        Assert.False(answer.ContextTrimmed);
+        Assert.Equal(100_000, answer.ContextTokens);
+        Assert.Equal(new string('o', 8_000), provider.Sent.Single()[3].Content);
+    }
+
+    [Fact]
+    public async Task FR43PartOfAReportedWindowIsKeptForTheAnswer()
+    {
+        // About 2,300 estimated tokens fit a 3,000 window, but not once a quarter is kept for the answer.
+        var router = new LlmRouter(
+            [Profile("local", "p1", contextTokens: 100_000)],
+            [new RecordingProvider("p1")],
+            new InMemoryUsageLedger(),
+            new FakeClock(Now),
+            capabilities: new FixedWindow(3_000));
+
+        var answer = await router.ChatAsync(LongAgentRun(), [], CancellationToken.None);
+
+        Assert.True(answer.ContextTrimmed);
+        Assert.Equal(3_000, answer.ContextTokens);
+    }
+
+    [Fact]
+    public async Task FR43TheEstimateIsCorrectedByTheTokenCountsTheModelReports()
+    {
+        // The model reports far more prompt tokens than the estimate, as it does for code and paths.
+        var provider = new RecordingProvider("p1", inputTokens: 3_000);
+        var router = Build([Profile("local", "p1", contextTokens: 5_000)], [provider]);
+
+        var first = await router.ChatAsync([new ChatTurn("user", "hi")], [], CancellationToken.None);
+        var second = await router.ChatAsync(LongAgentRun(), [], CancellationToken.None);
+
+        // Uncorrected, about 2,300 estimated tokens would fit 5,000. Corrected by the reported counts, they do not.
+        Assert.False(first.ContextTrimmed);
+        Assert.True(second.ContextTrimmed);
+        Assert.Equal(LlmRouter.RemovedToolOutputNote, provider.Sent[1][3].Content);
+    }
+
+    [Fact]
+    public async Task FR43AnAnswerThatTookASecondCallReportsThePromptOfTheCallThatAnswered()
+    {
+        var provider = new RecordingProvider("p1", inputTokens: 900, contextInputTokens: 500);
+        var router = Build([Profile("local", "p1")], [provider]);
+
+        var answer = await router.ChatAsync([new ChatTurn("user", "hi")], [], CancellationToken.None);
+
+        Assert.Equal(900, answer.InputTokens);
+        Assert.Equal(500, answer.ContextUsed);
+    }
+
+    private sealed class FixedWindow(int tokens) : IModelCapabilities
+    {
+        public Task<bool?> SupportsToolsAsync(string providerId, string model, CancellationToken cancellationToken) =>
+            Task.FromResult<bool?>(true);
+
+        public Task<int?> ContextWindowAsync(string providerId, string model, CancellationToken cancellationToken) =>
+            Task.FromResult<int?>(tokens);
+    }
+
     /// <summary>System, user, then two rounds of tool calls: an old 8,000-character result and a new 1,200-character one.</summary>
     private static List<ChatTurn> LongAgentRun() =>
     [
@@ -186,7 +258,7 @@ public sealed class LlmRouterTests
         new("tool", new string('n', 1_200), ToolCallId: "call-2"),
     ];
 
-    private sealed class RecordingProvider(string providerId) : IModelProvider
+    private sealed class RecordingProvider(string providerId, long inputTokens = 1, long? contextInputTokens = null) : IModelProvider
     {
         public string ProviderId { get; } = providerId;
 
@@ -198,7 +270,7 @@ public sealed class LlmRouterTests
         public Task<ChatReply> ChatAsync(string model, IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools, CancellationToken cancellationToken)
         {
             Sent.Add(turns);
-            return Task.FromResult(new ChatReply("done", [], 1, 1));
+            return Task.FromResult(new ChatReply("done", [], inputTokens, 1, ContextInputTokens: contextInputTokens));
         }
     }
 

@@ -30,10 +30,13 @@ public sealed record ChatTurn(
 /// <summary>
 /// The model's answer: text, tool calls, or both, with the token counts it reported. Reasoning is the model's own
 /// thinking before it answered, when the provider returns it (thinking models such as Spark do); otherwise null.
+/// ContextInputTokens is set when the answer took more than one call: InputTokens then counts every call, and this is
+/// the prompt size of the call that answered.
 /// </summary>
 public sealed record ChatReply(
     string? Text,
     IReadOnlyList<ModelToolCall> ToolCalls,
     long InputTokens,
     long OutputTokens,
-    string? Reasoning = null);
+    string? Reasoning = null,
+    long? ContextInputTokens = null);
