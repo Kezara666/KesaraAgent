@@ -94,6 +94,9 @@ public sealed class AgentActivity
         Add(Tool, $"{call.Name}{(arguments.Length == 0 ? string.Empty : " " + arguments)} → {outcome}");
     }
 
+    /// <summary>Records something the agent itself did, such as summarizing earlier steps to save context.</summary>
+    public void AddNote(string text) => Add(Message, text);
+
     private void Add(string kind, string text)
     {
         var trimmed = text.Trim();

@@ -5,9 +5,11 @@ using Agent.Api.Workers;
 using Agent.Core.Agent;
 using Agent.Core.Approvals;
 using Agent.Core.Devices;
+using Agent.Core.Memory;
 using Agent.Core.Sandbox;
 using Agent.Core.Security;
 using Agent.Core.Shell;
+using Agent.Core.Skills;
 using Agent.Core.Tasks;
 using Agent.Core.ToolForge;
 using Agent.Core.Tools;
@@ -69,6 +71,11 @@ builder.Services.AddSingleton<IToolProvider>(mcpGateway);
 builder.Services.AddSingleton<IToolProvider, WorkspaceToolProvider>();
 builder.Services.AddSingleton<IToolProvider, WorkspaceRunToolProvider>();
 builder.Services.AddSingleton<IToolProvider, GeneralToolProvider>();
+// Lasting memory (.agent/MEMORY.md, .agent/USER.md) and saved skills (.agent/skills/) in the workspace (FR-11.1, FR-11.2).
+builder.Services.AddSingleton<MemoryStore>();
+builder.Services.AddSingleton<SkillLibrary>();
+builder.Services.AddSingleton<IToolProvider, MemoryToolProvider>();
+builder.Services.AddSingleton<IToolProvider, SkillToolProvider>();
 // Web pages are fetched with redirects off and a short timeout. The fetcher itself refuses local addresses.
 builder.Services.AddSingleton<IWebFetcher>(_ => new HttpWebFetcher(new HttpClient(new SocketsHttpHandler
 {

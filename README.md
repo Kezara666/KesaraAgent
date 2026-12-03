@@ -13,7 +13,8 @@ calls MCP tools. Every change waits for your approval, unless you turn on Auto f
 | Area | What it does |
 |---|---|
 | Chat | Conversations with history, live activity (the model's thinking, messages, and each tool step), a context bar per task, a Stop button, and voice input and read-aloud. Chats run side by side; one chat's messages run in order. |
-| Tools | Read, search, create, and edit workspace files. Run PowerShell commands (`shell_run`) and `.js`, `.py`, `.sh`, or `.ps1` scripts (`workspace_run`) on this computer. Fetch public web pages. Call tools from configured MCP servers. |
+| Tools | Read, search, create, and edit workspace files. Run PowerShell commands (`shell_run`) and `.js`, `.py`, `.sh`, or `.ps1` scripts (`workspace_run`) on this computer. Fetch public web pages. Call tools from configured MCP servers. Keep a per-run `todo` plan, lasting `memory` (`.agent/MEMORY.md`, `.agent/USER.md`), and reusable skills (`.agent/skills/`). |
+| Small models | Tool calls written as text are recovered, misspelled tool names are matched, read-only calls run side by side, and a long run is summarized before it outgrows the context window. |
 | Approvals | Anything that writes, runs, or sends is held as an approval card. Approve runs it once with the exact arguments, and the agent continues the chat with the result. Auto mode (admin only) runs changes at once and audits each one. |
 | Models | Any OpenAI-compatible provider: NVIDIA NIM, OpenRouter, Google Gemini, Ollama (local or tunnelled), and a Hugging Face ZeroGPU Space. Pick a model per chat or let the router choose. Falls back to the next provider on rate limits and errors. Daily token budgets per model. |
 | Context | Uses each model's real context window (from Ollama or the provider's model list), trims old turns to fit, and asks once for an answer when a model thinks until the output limit. |
