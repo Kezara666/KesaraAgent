@@ -45,13 +45,13 @@ public sealed class LlmRouter(
         ArgumentException.ThrowIfNullOrEmpty(request.Prompt);
 
         var turns = new[] { new ChatTurn("user", request.Prompt) };
-        var (reply, profile, _, _, _, _) = await RouteAsync(turns, [], request.RequiresToolCalling, cancellationToken).ConfigureAwait(false);
+        var (reply, profile, _, _, _, _, _) = await RouteAsync(turns, [], request.RequiresToolCalling, cancellationToken).ConfigureAwait(false);
         return new LlmResponse(reply.Text ?? string.Empty, profile.Id, profile.Model, reply.InputTokens + reply.OutputTokens);
     }
 
     public async Task<ModelAnswer> ChatAsync(IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools, CancellationToken cancellationToken)
     {
-        var (reply, profile, requested, chatOnly, trimmed, window) = await RouteAsync(turns, tools, requiresToolCalling: tools.Count > 0, cancellationToken)
+        var (reply, profile, requested, chatOnly, trimmed, window, failures) = await RouteAsync(turns, tools, requiresToolCalling: tools.Count > 0, cancellationToken)
             .ConfigureAwait(false);
         return new ModelAnswer(
             reply.Text,
@@ -64,7 +64,8 @@ public sealed class LlmRouter(
             reply.Reasoning,
             window,
             trimmed,
-            reply.ContextInputTokens ?? reply.InputTokens);
+            reply.ContextInputTokens ?? reply.InputTokens,
+            failures);
     }
 
     /// <summary>
@@ -93,7 +94,7 @@ public sealed class LlmRouter(
         tokensPerEstimate[profileId] = ratio;
     }
 
-    private async Task<(ChatReply Reply, ModelProfile Profile, string? Requested, bool ChatOnly, bool Trimmed, int Window)> RouteAsync(
+    private async Task<(ChatReply Reply, ModelProfile Profile, string? Requested, bool ChatOnly, bool Trimmed, int Window, IReadOnlyList<string> Failures)> RouteAsync(
         IReadOnlyList<ChatTurn> turns,
         IReadOnlyList<ModelTool> tools,
         bool requiresToolCalling,
@@ -109,6 +110,11 @@ public sealed class LlmRouter(
             var chatOnly = requiresToolCalling && requested == profile.Id && !await SupportsToolsAsync(profile, cancellationToken).ConfigureAwait(false);
             if (!IsEligible(profile, requiresToolCalling && !chatOnly))
             {
+                if (profile.Enabled)
+                {
+                    attempts.Add($"{profile.Id}:{ModelFailureText.NoTools}");
+                }
+
                 continue;
             }
 
@@ -123,20 +129,20 @@ public sealed class LlmRouter(
             var fitted = FitToContext(turns, chatOnly ? [] : tools, promptBudget, ratio);
             if (fitted is null)
             {
-                attempts.Add($"{profile.Id}:context-too-long");
+                attempts.Add($"{profile.Id}:{ModelFailureText.ContextTooLong}");
                 continue;
             }
 
             if (!providersById.TryGetValue(profile.ProviderId, out var provider))
             {
-                attempts.Add($"{profile.Id}:no-provider");
+                attempts.Add($"{profile.Id}:{ModelFailureText.NoProvider}");
                 continue;
             }
 
             var used = await ledger.GetUsedAsync(profile.Id, today, cancellationToken).ConfigureAwait(false);
             if (used >= profile.DailyTokenBudget)
             {
-                attempts.Add($"{profile.Id}:budget-exhausted");
+                attempts.Add($"{profile.Id}:{ModelFailureText.BudgetExhausted}");
                 continue;
             }
 
@@ -154,7 +160,7 @@ public sealed class LlmRouter(
                     await MaybeAlertAsync(profile, today, used + tokens, cancellationToken).ConfigureAwait(false);
                     Calibrate(profile.Id, reply, sentTurns, sentTools);
 
-                    return (reply, profile, requested, chatOnly, !ReferenceEquals(fitted, turns), window);
+                    return (reply, profile, requested, chatOnly, !ReferenceEquals(fitted, turns), window, attempts);
                 }
                 catch (ProviderException exception) when (IsTransient(exception.Kind) && attempt < limit)
                 {
@@ -205,7 +211,7 @@ public sealed class LlmRouter(
             providerId,
             modelId,
             SupportsToolCalling: true,
-            ContextTokens: ModelKey.DiscoveredContextTokens,
+            ContextTokens: ModelKey.ContextFor(providerId, profiles),
             // A provider with no key (a local server) costs nothing, so a model picked from it has no daily budget.
             DailyTokenBudget: unmeteredProviders?.Contains(providerId) == true ? long.MaxValue : ModelKey.DiscoveredDailyTokenBudget,
             Enabled: true);

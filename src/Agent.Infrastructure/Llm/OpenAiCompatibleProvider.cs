@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Agent.Core.Llm;
@@ -112,19 +113,34 @@ public sealed class OpenAiCompatibleProvider(
     /// </summary>
     private sealed record Attempt(ChatReply? Reply, string Problem, bool HitLimit, string? Reasoning, long InputTokens, long OutputTokens);
 
+    // Set when the server refused a streamed request, so later calls ask for the whole reply at once.
+    private volatile bool streamingRefused;
+
+    // How often a reply in progress is reported to whoever watches it.
+    private static readonly TimeSpan ReportInterval = TimeSpan.FromSeconds(1);
+
+    /// <summary>The parts of one reply, read either from a single JSON body or from a stream of chunks.</summary>
+    private sealed record ReplyParts(string? Text, string? Reasoning, List<ResponseToolCall> ToolCalls, string? FinishReason, Usage? Usage);
+
     private async Task<Attempt> SendAsync(
         string model,
         IReadOnlyList<ChatTurn> turns,
         IReadOnlyList<ModelTool> tools,
         string? apiKey,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowStream = true)
     {
+        // The reply is streamed, so a person can watch the thinking while a slow model works (FR-5.2). A server that
+        // does not stream simply sends the whole reply, which is read the same way.
+        var stream = allowStream && !streamingRefused;
         var body = new WireRequest(
             model,
             turns.Select(ToWire).ToList(),
             tools.Count == 0 ? null : tools.Select(ToWireTool).ToList(),
             tools.Count == 0 ? null : "auto",
-            maxTokens);
+            maxTokens,
+            stream ? true : null,
+            stream ? new WireStreamOptions(IncludeUsage: true) : null);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "chat/completions")
         {
@@ -135,22 +151,17 @@ public sealed class OpenAiCompatibleProvider(
             request.Headers.Authorization = new("Bearer", apiKey);
         }
 
-        HttpResponseMessage response;
-        try
+        // Once the body is streamed, the client's timeout covers only the wait for headers, so the whole call gets its
+        // own deadline here.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (http.Timeout != Timeout.InfiniteTimeSpan)
         {
-            response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException exception)
-        {
-            throw new ProviderException(ProviderFailureKind.Unavailable, exception.GetType().Name);
-        }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new ProviderException(ProviderFailureKind.Unavailable, "Timed out.");
+            deadline.CancelAfter(http.Timeout);
         }
 
-        using (response)
+        try
         {
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 throw new ProviderException(ProviderFailureKind.RateLimited, "Rate limited.");
@@ -161,54 +172,204 @@ public sealed class OpenAiCompatibleProvider(
                 throw new ProviderException(ProviderFailureKind.Unavailable, $"Server returned {(int)response.StatusCode}.");
             }
 
+            if (stream && response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
+            {
+                // Some servers refuse the streaming fields. Ask again for the whole reply. Only when that works is streaming
+                // turned off for this server; a request that is refused either way is a failure as before.
+                var whole = await SendAsync(model, turns, tools, apiKey, cancellationToken, allowStream: false).ConfigureAwait(false);
+                streamingRefused = true;
+                return whole;
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 throw new ProviderException(ProviderFailureKind.Rejected, $"Request rejected with {(int)response.StatusCode}.");
             }
 
-            var payload = await response.Content.ReadFromJsonAsync<ChatResponse>(cancellationToken).ConfigureAwait(false)
-                ?? throw new ProviderException(ProviderFailureKind.Unavailable, "Empty response.");
+            var parts = string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)
+                ? await ReadStreamAsync(response, deadline.Token).ConfigureAwait(false)
+                : await ReadWholeAsync(response, deadline.Token).ConfigureAwait(false);
+            return ToAttempt(parts, turns);
+        }
+        catch (HttpRequestException exception)
+        {
+            throw new ProviderException(ProviderFailureKind.Unavailable, exception.GetType().Name);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ProviderException(ProviderFailureKind.Unavailable, "Timed out.");
+        }
+    }
 
-            var choice = payload.Choices.FirstOrDefault();
-            var message = choice?.Message;
-            var reasoning = message?.Reasoning ?? message?.ReasoningContent;
-            reasoning = string.IsNullOrWhiteSpace(reasoning) ? null : reasoning.Trim();
-            var text = message?.Content;
-            var lastUser = turns.LastOrDefault(turn => turn.Role == "user")?.Content ?? string.Empty;
-            var inputTokens = payload.Usage?.PromptTokens ?? EstimateTokens(lastUser);
-            var outputTokens = payload.Usage?.CompletionTokens ?? EstimateTokens((text ?? string.Empty) + reasoning);
-            var stoppedAtLimit = string.Equals(choice?.FinishReason, "length", StringComparison.Ordinal);
+    private static async Task<ReplyParts> ReadWholeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var payload = await response.Content.ReadFromJsonAsync<ChatResponse>(cancellationToken).ConfigureAwait(false)
+            ?? throw new ProviderException(ProviderFailureKind.Unavailable, "Empty response.");
+        var choice = payload.Choices.FirstOrDefault();
+        var message = choice?.Message;
+        return new ReplyParts(
+            message?.Content,
+            message?.Reasoning ?? message?.ReasoningContent,
+            message?.ToolCalls ?? [],
+            choice?.FinishReason,
+            payload.Usage);
+    }
 
-            List<ModelToolCall> calls;
-            try
+    /// <summary>
+    /// Reads a reply sent as server-sent events: one JSON chunk per "data:" line, ending with "data: [DONE]". Text,
+    /// thinking, and tool call pieces are joined, and the reply so far is reported about once a second.
+    /// </summary>
+    private static async Task<ReplyParts> ReadStreamAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var text = new StringBuilder();
+        var reasoning = new StringBuilder();
+        var calls = new SortedDictionary<int, StreamedCall>();
+        string? finishReason = null;
+        Usage? usage = null;
+        var lastReport = System.Diagnostics.Stopwatch.StartNew();
+        var unreported = false;
+
+        using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var reader = new StreamReader(body, Encoding.UTF8);
+        while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        {
+            if (!line.StartsWith("data:", StringComparison.Ordinal))
             {
-                calls = (message?.ToolCalls ?? []).Select(ToModelCall).ToList();
-            }
-            catch (JsonException)
-            {
-                // A reply cut off at the output limit can end inside a tool call's arguments.
-                return new Attempt(null, "Tool call arguments were not valid JSON.", HitLimit: true, reasoning, inputTokens, outputTokens);
+                continue;
             }
 
-            if (string.IsNullOrEmpty(text) && calls.Count == 0)
+            var data = line[5..].Trim();
+            if (data == "[DONE]")
             {
-                return new Attempt(
-                    null,
-                    "Response had no text.",
-                    HitLimit: stoppedAtLimit || reasoning is not null,
-                    reasoning,
-                    inputTokens,
-                    outputTokens);
+                break;
             }
 
+            var chunk = ParseChunk(data);
+            if (chunk is null)
+            {
+                continue;
+            }
+
+            usage = chunk.Usage ?? usage;
+            var choice = chunk.Choices?.FirstOrDefault();
+            finishReason = choice?.FinishReason ?? finishReason;
+            var delta = choice?.Delta;
+            if (delta is null)
+            {
+                continue;
+            }
+
+            text.Append(delta.Content);
+            reasoning.Append(delta.Reasoning ?? delta.ReasoningContent);
+            foreach (var piece in delta.ToolCalls ?? [])
+            {
+                var index = piece.Index ?? calls.Count;
+                if (!calls.TryGetValue(index, out var call))
+                {
+                    call = new StreamedCall();
+                    calls[index] = call;
+                }
+
+                call.Id ??= piece.Id;
+                call.Name ??= piece.Function?.Name;
+                call.Arguments.Append(piece.Function?.Arguments);
+            }
+
+            unreported = true;
+            if (ModelReplyWatch.IsObserved && lastReport.Elapsed >= ReportInterval)
+            {
+                await ModelReplyWatch.ReportAsync(new ModelStreamUpdate(reasoning.ToString(), text.ToString()), cancellationToken).ConfigureAwait(false);
+                lastReport.Restart();
+                unreported = false;
+            }
+        }
+
+        if (unreported && ModelReplyWatch.IsObserved)
+        {
+            await ModelReplyWatch.ReportAsync(new ModelStreamUpdate(reasoning.ToString(), text.ToString()), cancellationToken).ConfigureAwait(false);
+        }
+
+        var toolCalls = calls.Values
+            .Select(call => new ResponseToolCall
+            {
+                Id = call.Id,
+                Function = new ResponseFunctionCall { Name = call.Name, Arguments = call.Arguments.ToString() },
+            })
+            .ToList();
+        return new ReplyParts(
+            text.Length == 0 ? null : text.ToString(),
+            reasoning.Length == 0 ? null : reasoning.ToString(),
+            toolCalls,
+            finishReason,
+            usage);
+    }
+
+    private static StreamChunk? ParseChunk(string data)
+    {
+        if (data.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<StreamChunk>(data);
+        }
+        catch (JsonException)
+        {
+            // A keep-alive or a line the server added for its own use. It carries no part of the reply.
+            return null;
+        }
+    }
+
+    /// <summary>One tool call as its pieces arrive: the id and name come first, the arguments in parts.</summary>
+    private sealed class StreamedCall
+    {
+        public string? Id { get; set; }
+
+        public string? Name { get; set; }
+
+        public StringBuilder Arguments { get; } = new();
+    }
+
+    private static Attempt ToAttempt(ReplyParts parts, IReadOnlyList<ChatTurn> turns)
+    {
+        var reasoning = string.IsNullOrWhiteSpace(parts.Reasoning) ? null : parts.Reasoning.Trim();
+        var text = parts.Text;
+        var lastUser = turns.LastOrDefault(turn => turn.Role == "user")?.Content ?? string.Empty;
+        var inputTokens = parts.Usage?.PromptTokens ?? EstimateTokens(lastUser);
+        var outputTokens = parts.Usage?.CompletionTokens ?? EstimateTokens((text ?? string.Empty) + reasoning);
+        var stoppedAtLimit = string.Equals(parts.FinishReason, "length", StringComparison.Ordinal);
+
+        List<ModelToolCall> calls;
+        try
+        {
+            calls = parts.ToolCalls.Select(ToModelCall).ToList();
+        }
+        catch (JsonException)
+        {
+            // A reply cut off at the output limit can end inside a tool call's arguments.
+            return new Attempt(null, "Tool call arguments were not valid JSON.", HitLimit: true, reasoning, inputTokens, outputTokens);
+        }
+
+        if (string.IsNullOrEmpty(text) && calls.Count == 0)
+        {
             return new Attempt(
-                new ChatReply(text, calls, inputTokens, outputTokens, reasoning),
-                string.Empty,
-                HitLimit: false,
+                null,
+                "Response had no text.",
+                HitLimit: stoppedAtLimit || reasoning is not null,
                 reasoning,
                 inputTokens,
                 outputTokens);
         }
+
+        return new Attempt(
+            new ChatReply(text, calls, inputTokens, outputTokens, reasoning),
+            string.Empty,
+            HitLimit: false,
+            reasoning,
+            inputTokens,
+            outputTokens);
     }
 
     private static WireMessage ToWire(ChatTurn turn) => new(
@@ -262,7 +423,11 @@ public sealed class OpenAiCompatibleProvider(
         [property: JsonPropertyName("messages")] IReadOnlyList<WireMessage> Messages,
         [property: JsonPropertyName("tools"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WireTool>? Tools,
         [property: JsonPropertyName("tool_choice"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ToolChoice,
-        [property: JsonPropertyName("max_tokens")] int MaxTokens);
+        [property: JsonPropertyName("max_tokens")] int MaxTokens,
+        [property: JsonPropertyName("stream"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Stream = null,
+        [property: JsonPropertyName("stream_options"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WireStreamOptions? StreamOptions = null);
+
+    public sealed record WireStreamOptions([property: JsonPropertyName("include_usage")] bool IncludeUsage);
 
     public sealed record WireMessage(
         [property: JsonPropertyName("role")] string Role,
@@ -345,6 +510,52 @@ public sealed class OpenAiCompatibleProvider(
 
         [JsonPropertyName("arguments")]
         public string? Arguments { get; init; }
+    }
+
+    // Streamed reply shapes: each chunk carries a delta of the message.
+    public sealed class StreamChunk
+    {
+        [JsonPropertyName("choices")]
+        public List<StreamChoice>? Choices { get; init; }
+
+        [JsonPropertyName("usage")]
+        public Usage? Usage { get; init; }
+    }
+
+    public sealed class StreamChoice
+    {
+        [JsonPropertyName("delta")]
+        public StreamDelta? Delta { get; init; }
+
+        [JsonPropertyName("finish_reason")]
+        public string? FinishReason { get; init; }
+    }
+
+    public sealed class StreamDelta
+    {
+        [JsonPropertyName("content")]
+        public string? Content { get; init; }
+
+        [JsonPropertyName("reasoning")]
+        public string? Reasoning { get; init; }
+
+        [JsonPropertyName("reasoning_content")]
+        public string? ReasoningContent { get; init; }
+
+        [JsonPropertyName("tool_calls")]
+        public List<StreamToolCall>? ToolCalls { get; init; }
+    }
+
+    public sealed class StreamToolCall
+    {
+        [JsonPropertyName("index")]
+        public int? Index { get; init; }
+
+        [JsonPropertyName("id")]
+        public string? Id { get; init; }
+
+        [JsonPropertyName("function")]
+        public ResponseFunctionCall? Function { get; init; }
     }
 
     public sealed class Usage

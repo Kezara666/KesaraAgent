@@ -12,8 +12,9 @@ calls MCP tools. Every change waits for your approval, unless you turn on Auto f
 
 | Area | What it does |
 |---|---|
-| Chat | Conversations with history, live activity (the model's thinking, messages, and each tool step), a context bar per task, and voice input and read-aloud. |
-| Tools | Read, search, create, and edit workspace files. Run PowerShell commands (`shell_run`) and `.js`, `.py`, `.sh`, or `.ps1` scripts (`workspace_run`) on this computer. Fetch public web pages. Call tools from configured MCP servers. |
+| Chat | Conversations with history, live activity (the model's thinking, messages, and each tool step), a context bar per task, a Stop button, and voice input and read-aloud. Chats run side by side; one chat's messages run in order. |
+| Tools | Read, search, create, and edit workspace files. Run PowerShell commands (`shell_run`) and `.js`, `.py`, `.sh`, or `.ps1` scripts (`workspace_run`) on this computer. Fetch public web pages. Call tools from configured MCP servers. Keep a per-run `todo` plan, lasting `memory` (`.agent/MEMORY.md`, `.agent/USER.md`), and reusable skills (`.agent/skills/`). |
+| Small models | Tool calls written as text are recovered, misspelled tool names are matched, read-only calls run side by side, and a long run is summarized before it outgrows the context window. |
 | Approvals | Anything that writes, runs, or sends is held as an approval card. Approve runs it once with the exact arguments, and the agent continues the chat with the result. Auto mode (admin only) runs changes at once and audits each one. |
 | Models | Any OpenAI-compatible provider: NVIDIA NIM, OpenRouter, Google Gemini, Ollama (local or tunnelled), and a Hugging Face ZeroGPU Space. Pick a model per chat or let the router choose. Falls back to the next provider on rate limits and errors. Daily token budgets per model. |
 | Context | Uses each model's real context window (from Ollama or the provider's model list), trims old turns to fit, and asks once for an answer when a model thinks until the output limit. |
@@ -74,6 +75,8 @@ All settings are environment variables. `.env.example` lists every name with a s
 | Model providers | `NIM_API_KEY`, `NIM_MODEL`, `OPENROUTER_API_KEY`, `AGENT_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `ZEROGPU_SPACE_URL` |
 | Context windows | `NIM_CONTEXT_TOKENS`, `OPENROUTER_CONTEXT_TOKENS`, `GEMINI_CONTEXT_TOKENS`, `OLLAMA_CONTEXT_TOKENS` (used only when the provider does not report one) |
 | Ollama limits | `OLLAMA_TIMEOUT_SECONDS`, `OLLAMA_MAX_OUTPUT_TOKENS` |
+| Agent notes | `workspace/AGENT.md` (lessons added to every run's system prompt, up to 6,000 characters) |
+| Agent step limits | `AGENT_MAX_STEPS` (default 6, with approvals), `AGENT_AUTO_MAX_STEPS` (default 20, Auto on); each 1 to 200 |
 | Login and API | `AGENT_USERNAME`, `AGENT_PASSWORD_HASH`, `API_TOKEN_HASH` |
 | Storage | `AGENT_WORKSPACE` (default `workspace/`), `DATABASE_CONNECTION` (PostgreSQL; SQLite is used when empty) |
 | Alerts | `NTFY_TOPIC` |
@@ -86,6 +89,7 @@ One versioned REST API under `/api/v1`, with an OpenAPI document in development.
 |---|---|
 | `POST /api/v1/tasks` | Send a prompt. Needs an `Idempotency-Key` header. Optional `conversationId` and `autoApprove`. |
 | `GET /api/v1/tasks/{id}` | Status, answer, activity, and context use. |
+| `POST /api/v1/tasks/{id}/cancel` | Stop a queued or running task. |
 | `GET /api/v1/approvals`, `POST /api/v1/approvals/{id}/approve` | Review and decide held actions. |
 | `GET /api/v1/models` | Models the providers offer, with context size and today's usage. |
 | `/api/v1/workspace/*` | Files, search, edits, checkpoints, and restore. |

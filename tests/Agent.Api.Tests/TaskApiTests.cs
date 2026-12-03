@@ -152,6 +152,25 @@ public sealed class TaskApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.True((await allowed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("autoApprove").GetBoolean());
     }
 
+    [Fact]
+    public async Task FR85StopAnswersNotFoundForAnUnknownTaskAndConflictForAFinishedOne()
+    {
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", ApiFactory.TestToken);
+
+        var missing = await client.PostAsync($"/api/v1/tasks/{Guid.NewGuid()}/cancel", content: null);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+
+        using var submit = new HttpRequestMessage(HttpMethod.Post, "/api/v1/tasks") { Content = JsonContent.Create(new { prompt = "hello" }) };
+        submit.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        var created = await client.SendAsync(submit);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        await WaitForTerminalStatusAsync(client, id);
+
+        var stop = await client.PostAsync($"/api/v1/tasks/{id}/cancel", content: null);
+        Assert.Equal(HttpStatusCode.Conflict, stop.StatusCode);
+    }
+
     private static async Task<JsonElement> WaitForTerminalStatusAsync(HttpClient client, string id)
     {
         var deadline = DateTimeOffset.UtcNow.Add(PollTimeout);

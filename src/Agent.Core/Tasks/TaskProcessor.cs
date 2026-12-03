@@ -5,9 +5,10 @@ namespace Agent.Core.Tasks;
 
 /// <summary>
 /// Runs one queued task to a terminal state through the agent loop. Failures are recorded on the task, not thrown,
-/// so one bad task never stops the worker.
+/// so one bad task never stops the worker. A task a person stops through <see cref="TaskCancellations"/> ends as
+/// Cancelled, with the steps it took so far.
 /// </summary>
-public sealed class TaskProcessor(ITaskStore store, AgentLoop agent, TimeProvider clock)
+public sealed class TaskProcessor(ITaskStore store, AgentLoop agent, TimeProvider clock, TaskCancellations? cancellations = null)
 {
     private const int MaxConversationTasks = 100;
     private const int MaxHistoryTurns = 10;
@@ -16,14 +17,41 @@ public sealed class TaskProcessor(ITaskStore store, AgentLoop agent, TimeProvide
     /// <summary>Error stored on a task whose final answer came from the offline fallback.</summary>
     public const string NoModelAnsweredError = "NoModelAnswered";
 
-    public async Task ProcessAsync(Guid taskId, CancellationToken cancellationToken)
+    /// <summary>Result stored on a task that a person stopped.</summary>
+    public const string StoppedText = "Stopped.";
+
+    public async Task ProcessAsync(Guid taskId, CancellationToken stoppingToken)
     {
-        var task = await store.GetAsync(taskId, cancellationToken).ConfigureAwait(false);
+        // The run's token fires on a person's Stop or when the host shuts down. It is registered before the task is read,
+        // so a Stop that arrives while the task starts is not lost. Saving the outcome uses the host token only, so a
+        // stopped task is still recorded.
+        using var registration = cancellations?.Register(taskId, stoppingToken);
+        var cancellationToken = registration?.Token ?? stoppingToken;
+        var task = await store.GetAsync(taskId, stoppingToken).ConfigureAwait(false);
         if (task is null || task.Status != AgentTaskStatus.Queued)
         {
             return;
         }
 
+        try
+        {
+            await RunAsync(task, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+        {
+            var current = await store.GetAsync(taskId, stoppingToken).ConfigureAwait(false) ?? task;
+            var stopped = current with
+            {
+                Status = AgentTaskStatus.Cancelled,
+                Result = StoppedText,
+                UpdatedAt = clock.GetUtcNow(),
+            };
+            await store.UpdateAsync(stopped, stoppingToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RunAsync(AgentTask task, CancellationToken cancellationToken)
+    {
         var running = task with { Status = AgentTaskStatus.Running, UpdatedAt = clock.GetUtcNow() };
         await store.UpdateAsync(running, cancellationToken).ConfigureAwait(false);
 
@@ -53,7 +81,13 @@ public sealed class TaskProcessor(ITaskStore store, AgentLoop agent, TimeProvide
                 : $"{run.Text}\n\nWaiting for approval: {string.Join(", ", run.PendingApprovals)}";
 
             // The offline fallback only says that no model answered. The task did not finish, so it must not look done.
+            // The reason each model gave is added, so the person knows what to fix.
             var noModel = run.ModelUsed == LlmRouter.OfflineProfileId;
+            if (noModel && run.ModelFailures is { Count: > 0 } failures)
+            {
+                text += "\n\nWhat happened:\n" + string.Join("\n", failures.Select(failure => "- " + ModelFailureText.Describe(failure)));
+            }
+
             var done = running with
             {
                 Status = noModel ? AgentTaskStatus.Failed : AgentTaskStatus.Done,

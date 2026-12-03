@@ -40,15 +40,40 @@ public sealed class AgentActivity
 
     private readonly List<AgentStep> steps = [];
 
+    // What the model has written so far in a reply that is still arriving. Shown after the steps until the reply ends.
+    private ModelStreamUpdate? live;
+
     public ContextUse? Context { get; private set; }
 
     public IReadOnlyList<AgentStep> Steps => steps;
 
-    public AgentProgress Snapshot() => new(steps.ToList(), Context);
+    /// <summary>The steps so far, followed by the reply in progress, if any.</summary>
+    public AgentProgress Snapshot()
+    {
+        var all = steps.ToList();
+        if (live is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(live.Reasoning))
+            {
+                all.Add(new AgentStep(Thinking, Tail(live.Reasoning)));
+            }
+
+            if (!string.IsNullOrWhiteSpace(live.Text))
+            {
+                all.Add(new AgentStep(Message, Tail(live.Text)));
+            }
+        }
+
+        return new AgentProgress(all, Context);
+    }
+
+    /// <summary>Shows a reply that is still arriving. The finished answer replaces it.</summary>
+    public void SetLive(ModelStreamUpdate? update) => live = update;
 
     /// <summary>Records one model answer: its thinking, any text it said beside tool calls, and its context use.</summary>
     public void AddAnswer(ModelAnswer answer, bool includeText)
     {
+        live = null;
         if (!string.IsNullOrWhiteSpace(answer.Reasoning))
         {
             Add(Thinking, answer.Reasoning);
@@ -69,6 +94,9 @@ public sealed class AgentActivity
         Add(Tool, $"{call.Name}{(arguments.Length == 0 ? string.Empty : " " + arguments)} → {outcome}");
     }
 
+    /// <summary>Records something the agent itself did, such as summarizing earlier steps to save context.</summary>
+    public void AddNote(string text) => Add(Message, text);
+
     private void Add(string kind, string text)
     {
         var trimmed = text.Trim();
@@ -85,6 +113,13 @@ public sealed class AgentActivity
         }
 
         steps.Add(new AgentStep(kind, trimmed));
+    }
+
+    // A reply in progress can be long. Its newest part is what a person watching wants to see.
+    private static string Tail(string text)
+    {
+        var trimmed = text.Trim();
+        return trimmed.Length <= MaxTextCharacters ? trimmed : "… " + trimmed[^MaxTextCharacters..];
     }
 
     private static string Describe(string key, string value)

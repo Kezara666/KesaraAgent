@@ -24,6 +24,18 @@ public static class ModelKey
     /// <summary>Context size assumed for a discovered model, since providers do not always report it.</summary>
     public const int DiscoveredContextTokens = 32_000;
 
+    /// <summary>
+    /// The window assumed for a model picked from a provider's list when the provider does not report one: the window
+    /// configured for that provider's own profile (for example NIM_CONTEXT_TOKENS), or <see cref="DiscoveredContextTokens"/>
+    /// when the provider has no configured profile.
+    /// </summary>
+    public static int ContextFor(string providerId, IEnumerable<ModelProfile> profiles)
+    {
+        ArgumentNullException.ThrowIfNull(profiles);
+        var configured = profiles.Where(profile => profile.ProviderId == providerId).Select(profile => profile.ContextTokens).ToList();
+        return configured.Count > 0 ? configured.Max() : DiscoveredContextTokens;
+    }
+
     public static string For(string providerId, string modelId) => $"{providerId}|{modelId}";
 
     public static bool TryParse(string key, out string providerId, out string modelId)

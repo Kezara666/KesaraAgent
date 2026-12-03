@@ -159,7 +159,7 @@ public static class ModelEndpoints
                 model.ModelId,
                 Enabled: true,
                 SupportsToolCalling: null,
-                ContextTokens: model.ContextTokens ?? ModelKey.DiscoveredContextTokens,
+                ContextTokens: model.ContextTokens ?? ModelKey.ContextFor(model.ProviderId, profiles),
                 Configured: false,
                 usage.GetValueOrDefault(model.Key).Used,
                 usage.GetValueOrDefault(model.Key).Budget))

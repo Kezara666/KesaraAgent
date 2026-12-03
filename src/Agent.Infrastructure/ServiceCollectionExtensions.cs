@@ -50,6 +50,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ITaskStore, EfTaskStore>();
         services.AddSingleton<ITaskDispatcher, ChannelTaskDispatcher>();
         services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<TaskCancellations>();
+        services.AddSingleton(_ => new TaskRunGate());
         services.AddSingleton<TaskService>();
         services.AddSingleton<TaskProcessor>();
 

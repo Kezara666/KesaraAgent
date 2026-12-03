@@ -100,6 +100,30 @@ public sealed class ModelCatalogTests
         Assert.Equal("hosted", response.ProfileId);
     }
 
+    [Fact]
+    public async Task FR43APickedModelGetsTheWindowConfiguredForItsProvider()
+    {
+        var router = new LlmRouter(
+            [new ModelProfile("nim-main", "nim", "listed-model", true, 128_000, 1_000_000, true)],
+            [new FakeProvider("nim", _ => new ProviderReply("ok", 1, 1))],
+            new InMemoryUsageLedger(),
+            new FakeClock(Now),
+            selection: new FixedSelection(ModelKey.For("nim", "vendor/picked-model")));
+
+        var answer = await router.ChatAsync([new ChatTurn("user", "hi")], [], CancellationToken.None);
+
+        Assert.Equal(128_000, answer.ContextTokens);
+    }
+
+    [Fact]
+    public void FR43AProviderWithoutAConfiguredProfileKeepsTheDefaultWindow()
+    {
+        IReadOnlyList<ModelProfile> profiles = [new ModelProfile("nim-main", "nim", "m", true, 128_000, 1_000_000, true)];
+
+        Assert.Equal(128_000, ModelKey.ContextFor("nim", profiles));
+        Assert.Equal(ModelKey.DiscoveredContextTokens, ModelKey.ContextFor("other", profiles));
+    }
+
     private sealed class FixedSelection(string? profileId) : IModelSelection
     {
         public Task<string?> GetAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(profileId);

@@ -194,6 +194,11 @@ export class AgentApi {
     return this.http.post<TaskView>(`${this.base}/tasks`, body, { headers: { 'Idempotency-Key': idempotencyKey } });
   }
 
+  /** Stops a queued or running task. A running task ends as Cancelled shortly after. */
+  cancelTask(id: string): Observable<TaskView> {
+    return this.http.post<TaskView>(`${this.base}/tasks/${id}/cancel`, null);
+  }
+
   getTask(id: string): Observable<TaskView> {
     return this.http.get<TaskView>(`${this.base}/tasks/${id}`);
   }

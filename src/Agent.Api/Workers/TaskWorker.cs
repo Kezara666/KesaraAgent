@@ -3,13 +3,15 @@ using Agent.Core.Tasks;
 namespace Agent.Api.Workers;
 
 /// <summary>
-/// Pulls task IDs and runs them. On start it recovers queued and interrupted work from the database,
-/// so a restart never loses a task (see <see cref="TaskRecovery"/>).
+/// Pulls task IDs and runs them. Tasks from different chats run side by side; tasks of one chat run in order
+/// (<see cref="TaskRunGate"/>). On start it recovers queued and interrupted work from the database, so a restart never
+/// loses a task (see <see cref="TaskRecovery"/>).
 /// </summary>
 public sealed partial class TaskWorker(
     ITaskDispatcher queue,
     ITaskStore store,
     TaskProcessor processor,
+    TaskRunGate gate,
     TimeProvider clock,
     ILogger<TaskWorker> logger)
     : BackgroundService
@@ -29,6 +31,7 @@ public sealed partial class TaskWorker(
             return;
         }
 
+        var inFlight = new HashSet<Task>();
         while (!stoppingToken.IsCancellationRequested)
         {
             Guid taskId;
@@ -41,18 +44,32 @@ public sealed partial class TaskWorker(
                 break;
             }
 
-            try
-            {
-                await processor.ProcessAsync(taskId, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception exception)
-            {
-                LogProcessingFailure(logger, exception, taskId);
-            }
+            inFlight.RemoveWhere(run => run.IsCompleted);
+            inFlight.Add(RunAsync(taskId, stoppingToken));
+        }
+
+        // Running tasks see the stop token and end; anything unfinished is recovered on the next start.
+        await Task.WhenAll(inFlight).ConfigureAwait(false);
+    }
+
+    private async Task RunAsync(Guid taskId, CancellationToken stoppingToken)
+    {
+        try
+        {
+            var task = await store.GetAsync(taskId, stoppingToken).ConfigureAwait(false);
+            await gate.RunAsync(
+                    task?.ConversationId,
+                    () => processor.ProcessAsync(taskId, stoppingToken),
+                    stoppingToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // The host is stopping. The task is recovered on the next start.
+        }
+        catch (Exception exception)
+        {
+            LogProcessingFailure(logger, exception, taskId);
         }
     }
 
