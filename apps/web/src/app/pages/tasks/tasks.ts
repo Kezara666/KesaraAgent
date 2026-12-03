@@ -214,6 +214,11 @@ interface ChatSummary {
                 } @else if (isActive(task)) {
                   <p class="muted thinking">{{ task.status === 'Queued' ? 'Waiting to start…' : 'Starting…' }}</p>
                 }
+                @if (isActive(task)) {
+                  <button type="button" class="link stop" (click)="stop(task.id)" [disabled]="stopping().has(task.id)">
+                    {{ stopping().has(task.id) ? 'Stopping…' : 'Stop' }}
+                  </button>
+                }
 
                 @if (task.result) {
                   <div class="result" [innerHTML]="render(task.result)"></div>
@@ -432,6 +437,9 @@ interface ChatSummary {
         text-align: center;
         font-size: 0.85rem;
         margin: 0.5rem 0;
+      }
+      .stop {
+        color: var(--danger);
       }
       .thinking {
         font-style: italic;
@@ -964,6 +972,26 @@ export class TasksComponent implements OnInit {
     this.scrollToEnd();
   }
 
+  // Tasks a Stop was sent for, so the button does not send it twice.
+  readonly stopping = signal(new Set<string>());
+
+  stop(id: string): void {
+    this.error.set(null);
+    this.stopping.update((ids) => new Set(ids).add(id));
+    this.api.cancelTask(id).subscribe({
+      next: () => this.refresh(),
+      error: (err) => {
+        this.stopping.update((ids) => {
+          const next = new Set(ids);
+          next.delete(id);
+          return next;
+        });
+        this.error.set(describeError(err));
+        this.refresh();
+      },
+    });
+  }
+
   decide(id: string, approve: boolean): void {
     this.busy.set(true);
     this.error.set(null);
@@ -1033,7 +1061,7 @@ export class TasksComponent implements OnInit {
     this.error.set(null);
     // Replies that already exist are not read out. Only replies that arrive from now on are spoken.
     for (const task of this.tasks()) {
-      if (task.status === 'Done' || task.status === 'Failed') {
+      if (!isActive(task)) {
         this.spokenTaskIds.add(task.id);
       }
     }
@@ -1113,7 +1141,7 @@ export class TasksComponent implements OnInit {
     }
     let queued = 0;
     for (const task of this.messages()) {
-      if (this.spokenTaskIds.has(task.id) || (task.status !== 'Done' && task.status !== 'Failed')) {
+      if (this.spokenTaskIds.has(task.id) || isActive(task) || task.status === 'Cancelled') {
         continue;
       }
       this.spokenTaskIds.add(task.id);

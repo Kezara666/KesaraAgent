@@ -27,6 +27,11 @@ public static class TaskEndpoints
             .WithName("GetTask")
             .WithSummary("Get a task and its current status.");
 
+        group.MapPost("/{id:guid}/cancel", CancelAsync)
+            .RequireAuthorization(ApiPolicies.Act)
+            .WithName("CancelTask")
+            .WithSummary("Stop a queued or running task. A running task stops its model call or command and ends as Cancelled.");
+
         group.MapGet("/", ListAsync)
             .WithName("ListTasks")
             .WithSummary("List recent tasks, newest first.");
@@ -96,6 +101,25 @@ public static class TaskEndpoints
         }
 
         return TypedResults.Ok(TaskResponse.From(task));
+    }
+
+    private static async Task<Results<Accepted<TaskResponse>, Ok<TaskResponse>, ProblemHttpResult>> CancelAsync(
+        Guid id,
+        TaskService service,
+        CancellationToken cancellationToken)
+    {
+        var result = await service.CancelAsync(id, cancellationToken).ConfigureAwait(false);
+        return result.Outcome switch
+        {
+            CancelOutcome.NotFound => TypedResults.Problem(title: "Task not found", statusCode: StatusCodes.Status404NotFound),
+            CancelOutcome.AlreadyFinished => TypedResults.Problem(
+                title: "Task already finished",
+                detail: $"The task is {result.Task!.Status}.",
+                statusCode: StatusCodes.Status409Conflict),
+            // Stopping: the run ends shortly and the task then reads Cancelled.
+            CancelOutcome.Stopping => TypedResults.Accepted($"/api/v1/tasks/{id}", TaskResponse.From(result.Task!)),
+            _ => TypedResults.Ok(TaskResponse.From(result.Task!)),
+        };
     }
 
     private static async Task<Ok<IReadOnlyList<TaskResponse>>> ListAsync(

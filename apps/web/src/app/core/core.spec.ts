@@ -115,6 +115,14 @@ describe('AgentApi', () => {
     normal.flush({});
   });
 
+  it('stops a task through its cancel endpoint (FR-8.5)', () => {
+    api.cancelTask('t1').subscribe();
+
+    const request = controller.expectOne('/api/v1/tasks/t1/cancel');
+    expect(request.request.method).toBe('POST');
+    request.flush({});
+  });
+
   it('approves and rejects through the approval endpoints (FR-9.7)', () => {
     api.approve('a1').subscribe();
     api.reject('a2').subscribe();

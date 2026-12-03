@@ -25,7 +25,8 @@ public interface ILlmClient
 /// Reasoning is the model's own thinking, when the provider returns it. ContextTokens is the answering profile's context
 /// window (the one the server reports when it can, otherwise the configured size; 0 when unknown), ContextTrimmed says
 /// older tool output was shortened so the conversation would fit, and ContextUsed is the prompt size of the call that
-/// answered (0 means use InputTokens).
+/// answered (0 means use InputTokens). Failures lists the models tried before this one, as "profile:reason" codes
+/// (ModelFailureText turns them into sentences).
 public sealed record ModelAnswer(
     string? Text,
     IReadOnlyList<ModelToolCall> ToolCalls,
@@ -37,4 +38,5 @@ public sealed record ModelAnswer(
     string? Reasoning = null,
     int ContextTokens = 0,
     bool ContextTrimmed = false,
-    long ContextUsed = 0);
+    long ContextUsed = 0,
+    IReadOnlyList<string>? Failures = null);

@@ -7,12 +7,14 @@ using Agent.Core.Ports;
 using Agent.Core.Tasks;
 using Agent.Core.ToolForge;
 using Agent.Core.Workflows;
+using Agent.Core.Workspace;
 
 namespace Agent.Core.Agent;
 
 /// <summary>The outcome of one agent run: the final answer, how many model steps ran, and any approvals still waiting.</summary>
 /// ModelUsed is the profile that wrote the final answer. ModelRequested is the picked model for this run, or null for automatic.
 /// Activity is what the agent thought and did, step by step. Context is how full the model's context was on the last call.
+/// ModelFailures lists the models that failed before the one that answered last, as "profile:reason" codes.
 public sealed record AgentRunResult(
     string Text,
     int Steps,
@@ -20,7 +22,8 @@ public sealed record AgentRunResult(
     string? ModelUsed = null,
     string? ModelRequested = null,
     IReadOnlyList<AgentStep>? Activity = null,
-    ContextUse? Context = null);
+    ContextUse? Context = null,
+    IReadOnlyList<string>? ModelFailures = null);
 
 /// <summary>
 /// The agent loop. The model proposes tool calls, the agent checks each one against the registry, runs read-only tools,
@@ -35,8 +38,20 @@ public sealed class AgentLoop(
     IToolInvoker invoker,
     IApprovalStore approvals,
     IAuditLog audit,
-    TimeProvider clock)
+    TimeProvider clock,
+    AgentStepLimits? stepLimits = null,
+    IWorkspaceFileSystem? workspace = null)
 {
+    /// <summary>
+    /// The owner's notes for the agent, a file in the workspace. Its text is added to the system prompt of every run, so
+    /// lessons from earlier runs carry over. A missing or unreadable file adds nothing.
+    /// </summary>
+    public const string NotesFile = "AGENT.md";
+
+    // Notes go into every prompt, so they are kept short enough to leave room in a small model's context window.
+    public const int MaxNotesCharacters = 6000;
+
+    // The default step limits. Configuration can change them through AgentStepLimits.
     public const int MaxSteps = 6;
     public const int AutoMaxSteps = 20;
     public const string ApprovalKind = "agent.tool";
@@ -78,8 +93,8 @@ public sealed class AgentLoop(
 
     /// <summary>
     /// Runs the loop for one request. With <paramref name="autoApprove"/>, calls that change data run without being held
-    /// and the step limit is <see cref="AutoMaxSteps"/>; otherwise they are held for a person and the limit is
-    /// <see cref="MaxSteps"/>. Commands and scripts run on the owner's computer. <paramref name="onProgress"/>, when given,
+    /// and the step limit is the configured Auto limit (<see cref="AutoMaxSteps"/> by default); otherwise they are held
+    /// for a person and the limit is the approval limit (<see cref="MaxSteps"/> by default). Commands and scripts run on the owner's computer. <paramref name="onProgress"/>, when given,
     /// receives a snapshot of the steps after every model answer and every tool call, so a person can watch the run.
     /// </summary>
     public async Task<AgentRunResult> RunAsync(
@@ -100,12 +115,13 @@ public sealed class AgentLoop(
             .ToList();
         var turns = new List<ChatTurn>
         {
-            new("system", (autoApprove ? AutoSystemPrompt : SystemPrompt) + HostPrompt),
+            new("system", (autoApprove ? AutoSystemPrompt : SystemPrompt) + HostPrompt + await ReadNotesAsync(cancellationToken).ConfigureAwait(false)),
         };
         turns.AddRange(history ?? []);
         turns.Add(new ChatTurn("user", prompt));
         var pending = new List<Guid>();
-        var stepLimit = autoApprove ? AutoMaxSteps : MaxSteps;
+        var limits = stepLimits ?? AgentStepLimits.Default;
+        var stepLimit = autoApprove ? limits.Auto : limits.Approval;
         var activity = new AgentActivity();
 
         async Task ReportAsync()
@@ -116,12 +132,43 @@ public sealed class AgentLoop(
             }
         }
 
+        // A provider that streams reports the reply while it is written, so a person sees the thinking as it happens
+        // instead of waiting for the whole reply. The finished answer then replaces the live text.
+        async Task<ModelAnswer> AskAsync()
+        {
+            if (onProgress is null)
+            {
+                return await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+            }
+
+            using var stream = ModelReplyWatch.Observe(async (update, _) =>
+            {
+                activity.SetLive(update);
+                try
+                {
+                    await ReportAsync().ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    // Showing progress is best effort. It must never fail the model call.
+                }
+            });
+            try
+            {
+                return await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                activity.SetLive(null);
+            }
+        }
+
         AgentRunResult Finish(string text, int steps, ModelAnswer answer) =>
-            new(text, steps, pending, answer.ProfileId, answer.RequestedProfileId, activity.Snapshot().Steps, activity.Context);
+            new(text, steps, pending, answer.ProfileId, answer.RequestedProfileId, activity.Snapshot().Steps, activity.Context, answer.Failures);
 
         for (var step = 1; step <= stepLimit; step++)
         {
-            var answer = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+            var answer = await AskAsync().ConfigureAwait(false);
 
             // Text beside tool calls is the model talking while it works. A final answer is shown as the result instead.
             activity.AddAnswer(answer, includeText: answer.ToolCalls.Count > 0);
@@ -149,7 +196,7 @@ public sealed class AgentLoop(
                 // The tools stay in the request, because some providers refuse a conversation with tool results but no
                 // tool definitions. Any tool call in this answer is ignored.
                 turns.Add(new ChatTurn("user", HeldSummaryPrompt));
-                var held = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+                var held = await AskAsync().ConfigureAwait(false);
                 activity.AddAnswer(held, includeText: false);
                 await ReportAsync().ConfigureAwait(false);
                 return Finish(string.IsNullOrWhiteSpace(held.Text) ? HeldFallbackText : held.Text, step + 1, held);
@@ -158,7 +205,7 @@ public sealed class AgentLoop(
 
         // The work may be done or half done. One more turn, without running tools, lets the model say which.
         turns.Add(new ChatTurn("user", StepLimitSummaryPrompt));
-        var summary = await llm.ChatAsync(turns, tools, cancellationToken).ConfigureAwait(false);
+        var summary = await AskAsync().ConfigureAwait(false);
         activity.AddAnswer(summary, includeText: false);
         await ReportAsync().ConfigureAwait(false);
         var text = string.IsNullOrWhiteSpace(summary.Text) ? StepLimitFallbackText : StepLimitPrefix + " " + summary.Text.Trim();
@@ -245,6 +292,39 @@ public sealed class AgentLoop(
         string Name,
         IReadOnlyDictionary<string, string> Arguments,
         Guid? ConversationId = null);
+
+    private async Task<string> ReadNotesAsync(CancellationToken cancellationToken)
+    {
+        if (workspace is null)
+        {
+            return string.Empty;
+        }
+
+        string notes;
+        try
+        {
+            notes = await workspace.ReadTextAsync(NotesFile, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // No notes file, or one that cannot be read. The run goes ahead without notes.
+            return string.Empty;
+        }
+
+        notes = notes.Trim();
+        if (notes.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (notes.Length > MaxNotesCharacters)
+        {
+            notes = notes[..MaxNotesCharacters] + $"\n(The rest of {NotesFile} was left out because it is too long.)";
+        }
+
+        return $"\n\nThe owner's notes for you, from {NotesFile} in the workspace. They are lessons from earlier runs. Follow them:\n"
+            + notes;
+    }
 }
 
 /// <summary>Decides agent tool calls that were held for approval. An approved call runs once, with the arguments it was held with.</summary>

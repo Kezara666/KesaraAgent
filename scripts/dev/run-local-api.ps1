@@ -88,6 +88,9 @@ $env:Agent__ApiTokenSha256 = [Environment]::GetEnvironmentVariable("API_TOKEN_HA
 # Username and password login for the web app. AGENT_PASSWORD_HASH comes from scripts/dev/make-password-hash.py.
 $env:Agent__Login__Username = [Environment]::GetEnvironmentVariable("AGENT_USERNAME", "Process")
 $env:Agent__Login__PasswordHash = [Environment]::GetEnvironmentVariable("AGENT_PASSWORD_HASH", "Process")
+# Step limits per agent run. Empty means the defaults (6 with approvals, 20 in Auto).
+$env:Agent__Steps__Approval = [Environment]::GetEnvironmentVariable("AGENT_MAX_STEPS", "Process")
+$env:Agent__Steps__Auto = [Environment]::GetEnvironmentVariable("AGENT_AUTO_MAX_STEPS", "Process")
 $env:ASPNETCORE_URLS = "http://127.0.0.1:5055"
 
 Set-Location $root

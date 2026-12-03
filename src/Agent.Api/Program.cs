@@ -81,6 +81,10 @@ builder.Services.AddSingleton<ToolRegistry>();
 builder.Services.AddSingleton<IToolCatalog>(provider => provider.GetRequiredService<ToolRegistry>());
 builder.Services.AddSingleton<IToolListing>(provider => provider.GetRequiredService<ToolRegistry>());
 builder.Services.AddSingleton<IToolInvoker>(provider => provider.GetRequiredService<ToolRegistry>());
+// Step limits per run: Agent:Steps:Approval (default 6) and Agent:Steps:Auto (default 20), each 1 to 200.
+builder.Services.AddSingleton(AgentStepLimits.From(
+    builder.Configuration["Agent:Steps:Approval"],
+    builder.Configuration["Agent:Steps:Auto"]));
 builder.Services.AddSingleton<AgentLoop>();
 builder.Services.AddSingleton<LoginSessions>();
 // Google voice for replies. The key comes from GEMINI_API_KEY and never leaves the server.

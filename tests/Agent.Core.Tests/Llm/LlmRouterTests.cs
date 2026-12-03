@@ -80,6 +80,19 @@ public sealed class LlmRouterTests
     }
 
     [Fact]
+    public async Task FR44AnAnswerAfterAFallbackSaysWhichModelsFailedAndWhy()
+    {
+        var router = Build(
+            [Profile("a", "p1"), Profile("notools", "p2", supportsTools: false), Profile("b", "p2")],
+            [new FakeProvider("p1", failWith: ProviderFailureKind.Unavailable), new FakeProvider("p2")]);
+
+        var answer = await router.ChatAsync([new ChatTurn("user", "hi")], [new ModelTool("lookup", "Look up.", ["key"])], CancellationToken.None);
+
+        Assert.Equal("b", answer.ProfileId);
+        Assert.Equal(["a:Unavailable", "notools:no-tools"], answer.Failures);
+    }
+
+    [Fact]
     public async Task FR42WhenEveryProfileFailsTheErrorCarriesKindsButNoProviderMessages()
     {
         var router = Build(

@@ -6,6 +6,7 @@ using Agent.Core.Ports;
 using Agent.Core.Tests.Fakes;
 using Agent.Core.ToolForge;
 using Agent.Core.Workflows;
+using Agent.Core.Workspace;
 using Xunit;
 
 namespace Agent.Core.Tests.Agent;
@@ -91,6 +92,98 @@ public sealed class AgentLoopTests
         Assert.Equal(AgentLoop.MaxSteps, result.Steps);
         Assert.Equal(AgentLoop.MaxSteps, tools.Runs);
         Assert.Contains("step limit", result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR53TheOwnersNotesAreInEveryRunsSystemPrompt()
+    {
+        var model = new ScriptedModel(_ => new ModelAnswer("ok", [], 1, 1, "p"));
+
+        await NotesLoop(model, new NotesWorkspace("Look at Ghidra's example scripts before writing one.")).RunAsync("hi", "alice", "run-notes", null, CancellationToken.None);
+
+        var system = model.Seen[0][0];
+        Assert.Equal("system", system.Role);
+        Assert.Contains(AgentLoop.NotesFile, system.Content, StringComparison.Ordinal);
+        Assert.Contains("Look at Ghidra's example scripts before writing one.", system.Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR53WithoutANotesFileTheRunGoesAheadWithoutNotes()
+    {
+        var model = new ScriptedModel(_ => new ModelAnswer("ok", [], 1, 1, "p"));
+
+        var result = await NotesLoop(model, new NotesWorkspace(null)).RunAsync("hi", "alice", "run-no-notes", null, CancellationToken.None);
+
+        Assert.Equal("ok", result.Text);
+        Assert.DoesNotContain(AgentLoop.NotesFile, model.Seen[0][0].Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FR53LongNotesAreCutToFitTheContextWindow()
+    {
+        var model = new ScriptedModel(_ => new ModelAnswer("ok", [], 1, 1, "p"));
+
+        await NotesLoop(model, new NotesWorkspace(new string('n', AgentLoop.MaxNotesCharacters + 500) + "END")).RunAsync("hi", "alice", "run-long-notes", null, CancellationToken.None);
+
+        var system = model.Seen[0][0].Content!;
+        Assert.DoesNotContain("END", system, StringComparison.Ordinal);
+        Assert.Contains("too long", system, StringComparison.Ordinal);
+    }
+
+    private static AgentLoop NotesLoop(ILlmClient model, IWorkspaceFileSystem workspace)
+    {
+        var registry = new ToolRegistry([new FakeTools()]);
+        return new AgentLoop(
+            model, registry, registry, registry, new InMemoryApprovalStore(), new InMemoryAuditLog(), new FakeClock(Start),
+            workspace: workspace);
+    }
+
+    private sealed class NotesWorkspace(string? notes) : IWorkspaceFileSystem
+    {
+        public Task<string> ReadTextAsync(string relativePath, CancellationToken cancellationToken) =>
+            notes is not null && relativePath == AgentLoop.NotesFile
+                ? Task.FromResult(notes)
+                : Task.FromException<string>(new FileNotFoundException(relativePath));
+
+        public Task WriteTextAsync(string relativePath, string content, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task CreateTextAsync(string relativePath, string content, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task DeleteTextAsync(string relativePath, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task MoveTextAsync(string fromRelativePath, string toRelativePath, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<string>> ListTextFilesAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 9)]
+    public async Task FR52ConfiguredStepLimitsReplaceTheDefaults(bool autoApprove, int expected)
+    {
+        var tools = new FakeTools();
+        var model = new ScriptedModel(_ => CallTool("lookup", ("key", "again")));
+        var registry = new ToolRegistry([tools]);
+        var loop = new AgentLoop(
+            model, registry, registry, registry, new InMemoryApprovalStore(), new InMemoryAuditLog(), new FakeClock(Start),
+            new AgentStepLimits(approval: 3, auto: 9));
+
+        var result = await loop.RunAsync("loop forever", "alice", "run-limits", null, CancellationToken.None, autoApprove: autoApprove);
+
+        Assert.Equal(expected, result.Steps);
+        Assert.Equal(expected, tools.Runs);
+    }
+
+    [Theory]
+    [InlineData("40", "", 40, AgentLoop.MaxSteps)]
+    [InlineData(null, "12", AgentLoop.AutoMaxSteps, 12)]
+    [InlineData("0", "5000", 1, AgentStepLimits.Ceiling)]
+    [InlineData("many", "-3", AgentLoop.AutoMaxSteps, 1)]
+    public void FR52StepLimitsFromConfigurationAreReadAndKeptInRange(string? auto, string? approval, int expectedAuto, int expectedApproval)
+    {
+        var limits = AgentStepLimits.From(approval, auto);
+
+        Assert.Equal((expectedApproval, expectedAuto), (limits.Approval, limits.Auto));
     }
 
     [Fact]
@@ -319,6 +412,45 @@ public sealed class AgentLoopTests
 
     private static ModelAnswer CallTool(string name, params (string Key, string Value)[] arguments) =>
         new(null, [new ModelToolCall("call-" + name, name, arguments.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal))], 1, 1, "p");
+
+    [Fact]
+    public async Task FR52ThinkingThatIsStillArrivingIsShownAndThenReplacedByTheAnswer()
+    {
+        var model = new StreamingModel();
+        var reports = new List<AgentProgress>();
+
+        var result = await Loop(model, new FakeTools()).RunAsync(
+            "hi",
+            "alice",
+            "run-live",
+            null,
+            CancellationToken.None,
+            onProgress: (progress, _) =>
+            {
+                reports.Add(progress);
+                return Task.CompletedTask;
+            });
+
+        // While the reply arrives, its thinking so far is the last step.
+        Assert.Equal(new AgentStep(AgentActivity.Thinking, "Let me"), reports[0].Steps.Single());
+        Assert.Equal(new AgentStep(AgentActivity.Thinking, "Let me think."), reports[1].Steps.Single());
+        // Once it ends, the finished thinking stands alone; the live copy is gone.
+        Assert.Equal(new AgentStep(AgentActivity.Thinking, "Let me think it through."), Assert.Single(result.Activity!));
+        Assert.Equal("Hello.", result.Text);
+    }
+
+    private sealed class StreamingModel : ILlmClient
+    {
+        public Task<LlmResponse> CompleteAsync(LlmRequest request, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public async Task<ModelAnswer> ChatAsync(IReadOnlyList<ChatTurn> turns, IReadOnlyList<ModelTool> tools, CancellationToken cancellationToken)
+        {
+            await ModelReplyWatch.ReportAsync(new ModelStreamUpdate("Let me", string.Empty), cancellationToken);
+            await ModelReplyWatch.ReportAsync(new ModelStreamUpdate("Let me think.", string.Empty), cancellationToken);
+            return new ModelAnswer("Hello.", [], 1, 1, "p", Reasoning: "Let me think it through.");
+        }
+    }
 
     private sealed class ScriptedModel(Func<IReadOnlyList<ChatTurn>, ModelAnswer> respond) : ILlmClient
     {
